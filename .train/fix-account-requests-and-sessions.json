@@ -1,8 +1,6 @@
 {
-  "branch": "fix/casa-account-door-and-sessions",
-  "packages": [
-    "service"
-  ],
+  "branch": "fix/account-requests-and-sessions",
+  "packages": ["service"],
   "suites": [
     "packages/service/test/ServiceBodyForm.test.ts",
     "packages/service/test/ServiceClientRetryPolicy.test.ts",
