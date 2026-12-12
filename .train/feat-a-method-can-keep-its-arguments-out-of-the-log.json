@@ -1,0 +1,19 @@
+{
+  "branch": "feat/a-method-can-keep-its-arguments-out-of-the-log",
+  "packages": ["service"],
+  "suites": [
+    "packages/service/test/ServiceAuth.test.ts",
+    "packages/service/test/ServiceBodyForm.test.ts",
+    "packages/service/test/ServiceClientRetryPolicy.test.ts",
+    "packages/service/test/ServiceExecutor.test.ts",
+    "packages/service/test/ServiceExecutorIdempotency.test.ts",
+    "packages/service/test/ServiceExecutorLogging.test.ts",
+    "packages/service/test/ServiceExecutorMultiProcess.test.ts",
+    "packages/service/test/ServiceExecutorReadCoalescing.test.ts",
+    "packages/service/test/ServiceFactoryDebounce.test.ts",
+    "packages/service/test/ServiceRefusal.test.ts",
+    "packages/service/test/ServiceSerializeOnce.test.ts"
+  ],
+  "removes": [],
+  "notes": "ONE COMMIT ON THE LIBRARY'S MAIN (369be683): a service names, method by method, the methods whose arguments a person typed as a secret (serviceMetadata.secretArgsMethod), and the executor keeps such a method's arguments out of every log entry, at every level: no shapes of them at info, no dump of them at debug; the envelope and the answer are logged as ever. Two source files (Service.ts, ServiceExecutor.ts) and two cases in the executor's own logging suite (test/ServiceExecutorLogging.test.ts). NEEDS FIRST: nothing. WHO NAMES A METHOD BY IT: the accounts library, for the change of a password and for a password handed as a proof, each on its own branch after this one is published. It shares one file with fix/account-requests-and-sessions (ServiceExecutor.ts), at other lines. RUN, 2026-12-12, in one hold of the house lock, with no database: RED FIRST at the main's two source files (the first new case alone red: the debug entry held the argument); GREEN at the change: every suite of the package, 16 suites, 137 cases; THREE BREAKS on the new cases, each red, the file put back to its bytes after each: the info entry says the shapes for every method; the debug entry dumps for every method; every method of a service that names one is taken as named. The type check, the formatter and the linter are clean on the three files. COST: no suite added; two cases joined the executor's logging suite, 4 ms of jest's own time."
+}
