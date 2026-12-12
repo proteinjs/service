@@ -35,6 +35,8 @@ type MethodDebounceConfig<T extends Service> = {
 
 type MethodAwaitConfig = { [methodName: string]: boolean };
 
+type MethodSecretArgsConfig = { [methodName: string]: boolean };
+
 export type ServiceDebounceConfig<T extends Service> = MethodDebounceConfig<T> | Debouncer;
 
 export interface Service extends Loadable {
@@ -65,6 +67,13 @@ export interface Service extends Loadable {
     doNotAwait?: boolean;
     /** Don't await the service's execution, return a response to the client immediately (configured per method) */
     doNotAwaitMethod?: MethodAwaitConfig;
+    /**
+     * The methods whose arguments a person typed as a secret (configured per method). The executor
+     * keeps such a method's arguments out of every log entry, at every level: not their contents,
+     * and not their kinds or sizes. Its entries keep their envelope, and its answer is logged as
+     * any answer is.
+     */
+    secretArgsMethod?: MethodSecretArgsConfig;
   };
   [prop: string]: SerializableFunction | NotFunction<any>;
 }
