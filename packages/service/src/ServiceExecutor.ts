@@ -56,6 +56,8 @@ export class ServiceError extends Error {
  * summary envelope only (method identity, requestId, durationMs, and payload SHAPES: types,
  * counts, byte sizes). Full arg/return dumps live at debug (`LOG_LEVEL=debug` to turn on),
  * correlated to their info entries by requestId. No env flag re-routes payload contents to info.
+ * A method the service names in `serviceMetadata.secretArgsMethod` keeps its arguments out of
+ * every entry, at every level: no shapes of them at info and no dump of them at debug.
  * A thrown `ServiceRefusal` (a refusal made on purpose) is a WARN entry with its status, never an
  * ERROR; every other thrown error is a failure, logged at ERROR.
  *
@@ -82,6 +84,9 @@ export class ServiceExecutor {
 
   /** The caller's identity for the ledger's scope — the same repo every auth gate reads. */
   private static userRepo?: AuthenticatedUserRepo;
+
+  /** What a `Calling` entry says of the arguments of a method that keeps them out of the log. */
+  private static readonly ARGS_NOT_LOGGED = 'kept out of the log';
 
   private logger: Logger;
   public deserializedArgs: any;
@@ -196,14 +201,23 @@ export class ServiceExecutor {
     const deserializedArgs = Serializer.deserialize(requestBody);
     const requestId = ServiceExecutor.requestId(handedRequestId);
     const startTime = Date.now();
+    // A method that keeps its arguments out of the log (Service.serviceMetadata.secretArgsMethod):
+    // its entry says so in place of their shapes, and no debug entry dumps them.
+    const argsStayOut = this.keepsArgsOutOfTheLog();
     this.logger.info({
       message: `Calling`,
-      obj: { functionName: this.serviceMethodName, requestId, args: this.describeArgs(deserializedArgs) },
+      obj: {
+        functionName: this.serviceMethodName,
+        requestId,
+        args: argsStayOut ? ServiceExecutor.ARGS_NOT_LOGGED : this.describeArgs(deserializedArgs),
+      },
     });
-    this.logger.debug({
-      message: `Calling (args)`,
-      obj: { functionName: this.serviceMethodName, requestId, args: deserializedArgs },
-    });
+    if (!argsStayOut) {
+      this.logger.debug({
+        message: `Calling (args)`,
+        obj: { functionName: this.serviceMethodName, requestId, args: deserializedArgs },
+      });
+    }
     if (!ServiceAuth.canRunService(this.service, this.method, deserializedArgs)) {
       throw new ServiceError(`User not authorized to run service: ${this._interface.name}.${this.method.name}`);
     }
@@ -303,6 +317,11 @@ export class ServiceExecutor {
     }
 
     return false;
+  }
+
+  /** Whether the service names this method as one whose arguments stay out of the log. */
+  private keepsArgsOutOfTheLog(): boolean {
+    return this.service.serviceMetadata?.secretArgsMethod?.[this.method.name] === true;
   }
 
   /**

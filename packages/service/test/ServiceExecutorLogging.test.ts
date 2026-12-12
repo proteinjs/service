@@ -12,6 +12,10 @@
  *  2. Full arg/return dumps live at debug, correlated to their info entries by requestId.
  *  3. Failure paths (awaited and doNotAwait-detached) log error entries with the envelope and
  *     the error — no payloads.
+ *  4. A method can keep its arguments out of the log altogether (`serviceMetadata.secretArgsMethod`,
+ *     for arguments a person typed as a secret): then no entry at any level carries them — not
+ *     their contents at debug, and not their kinds or sizes at info. The envelope stays, and the
+ *     answer is logged as any answer is.
  */
 
 import { Interface, Method, TypeAliasDeclaration } from '@proteinjs/reflection';
@@ -203,5 +207,43 @@ describe('failure paths: envelope + error, no payloads', () => {
     const entries = await runFailingCall('debug');
     expect(textAtLevel(entries, 'debug')).toContain(SECRET_ARG);
     expect(textAtLevel(entries, 'info')).not.toContain(SECRET_ARG);
+  });
+});
+
+describe('a method that keeps its arguments out of the log', () => {
+  /** Run a call of `doThing` on a service that names `named` as keeping its arguments out, with debug on. */
+  const runWithDebugOn = async (named: string) => {
+    const service = {
+      serviceMetadata: { auth: { public: true }, secretArgsMethod: { [named]: true } },
+      doThing: async (_word: string, _row: { email: string }) => ({ content: SECRET_RETURN }),
+    } as unknown as Service;
+    const { executor, entries } = createExecutor(service, 'doThing', 'debug');
+    await executor.execute(Serializer.serialize([SECRET_ARG, { email: SECRET_EMAIL, body: SECRET_ARG }]));
+    return entries;
+  };
+
+  it('no entry at any level carries an argument, its kind or its size; the envelope and the answer are logged as ever', async () => {
+    const entries = await runWithDebugOn('doThing');
+    const everything = entries.map(entryText).join('\n');
+    expect(everything).not.toContain(SECRET_ARG);
+    expect(everything).not.toContain(SECRET_EMAIL);
+    expect(entries.find((e) => e.message === 'Calling (args)')).toBeUndefined();
+    const calling = entries.find((e) => e.message === 'Calling');
+    expect(calling?.obj?.functionName).toBe('TestService.doThing');
+    expect(calling?.obj?.requestId).toMatch(/^[0-9a-f]{8}$/);
+    // Neither a kind nor a size nor a count of what was handed: no figure stands in what the entry says of them.
+    expect(JSON.stringify(calling?.obj?.args)).not.toMatch(/\d|string|Object|Array/);
+    // The answer is not an argument.
+    expect(entries.find((e) => e.message === 'Returning')?.obj?.requestId).toBe(calling?.obj?.requestId);
+    expect(textAtLevel(entries, 'debug')).toContain(SECRET_RETURN);
+  });
+
+  it('it is said method by method: a method the service does not name is logged as before', async () => {
+    const entries = await runWithDebugOn('anotherMethod');
+    expect(entries.find((e) => e.message === 'Calling')?.obj?.args).toEqual([
+      expect.stringMatching(/^string\(\d+B\)$/),
+      expect.stringMatching(/^Object\(2 keys\)$/),
+    ]);
+    expect(textAtLevel(entries, 'debug')).toContain(SECRET_ARG);
   });
 });
