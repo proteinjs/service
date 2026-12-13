@@ -4,6 +4,11 @@
   "suites": [
     "packages/service/test/ServiceAuth.test.ts",
     "packages/service/test/ServiceBodyForm.test.ts",
+    "packages/service/test/ServiceClient.test.ts",
+    "packages/service/test/ServiceClientFirstContact.test.ts",
+    "packages/service/test/ServiceClientGatewayStatus.test.ts",
+    "packages/service/test/ServiceClientRedeliveryLog.test.ts",
+    "packages/service/test/ServiceClientResponseBody.test.ts",
     "packages/service/test/ServiceClientRetryPolicy.test.ts",
     "packages/service/test/ServiceExecutor.test.ts",
     "packages/service/test/ServiceExecutorIdempotency.test.ts",
@@ -15,5 +20,5 @@
     "packages/service/test/ServiceSerializeOnce.test.ts"
   ],
   "removes": [],
-  "notes": "ONE COMMIT ON THE LIBRARY'S MAIN (369be683): a service names, method by method, the methods whose arguments a person typed as a secret (serviceMetadata.secretArgsMethod), and the executor keeps such a method's arguments out of every log entry, at every level: no shapes of them at info, no dump of them at debug; the envelope and the answer are logged as ever. Two source files (Service.ts, ServiceExecutor.ts) and two cases in the executor's own logging suite (test/ServiceExecutorLogging.test.ts). NEEDS FIRST: nothing. WHO NAMES A METHOD BY IT: the accounts library, for the change of a password and for a password handed as a proof, each on its own branch after this one is published. It shares one file with fix/account-requests-and-sessions (ServiceExecutor.ts), at other lines. RUN, 2026-12-12, in one hold of the house lock, with no database: RED FIRST at the main's two source files (the first new case alone red: the debug entry held the argument); GREEN at the change: every suite of the package, 16 suites, 137 cases; THREE BREAKS on the new cases, each red, the file put back to its bytes after each: the info entry says the shapes for every method; the debug entry dumps for every method; every method of a service that names one is taken as named. The type check, the formatter and the linter are clean on the three files. COST: no suite added; two cases joined the executor's logging suite, 4 ms of jest's own time."
+  "notes": "TWO COMMITS ON THE LIBRARY'S MAIN (369be683), each with its cases. THE FIRST: a service names, method by method, the methods whose arguments a person typed as a secret (serviceMetadata.secretArgsMethod), and the executor keeps such a method's arguments out of every log entry, at every level: no shapes of them at info, no dump of them at debug; the envelope and the answer are logged as ever (Service.ts, ServiceExecutor.ts, two cases in the executor's logging suite). THE SECOND: the client writes a call's path to the console as it leaves and as its answer arrives, and what the call sent and what came back only where the page's own storage holds the key serviceClient.writeCallBodies with the value on, which a developer sets by hand in the browser; off unless set (ServiceClient.ts, one case in the client's own suite). A consumer's suite that quiets the console's group lines stays quiet. NEEDS FIRST: nothing but the library's main. A consumer takes it by its lock on this library's next version."
 }
