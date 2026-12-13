@@ -70,6 +70,37 @@ describe('ServiceClient error parsing', () => {
   });
 });
 
+describe('ServiceClient: what a call writes to the console', () => {
+  afterEach(() => {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+    jest.restoreAllMocks();
+  });
+
+  it('a call writes its path, and neither what it sent nor what came back; where the page’s storage holds the switch it writes both', async () => {
+    const group = jest.spyOn(console, 'groupCollapsed').mockImplementation(() => undefined);
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    jest.spyOn(console, 'groupEnd').mockImplementation(() => undefined);
+    const everythingWritten = () => JSON.stringify([...group.mock.calls, ...log.mock.calls]);
+    const storage = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = { getItem: (key: string) => storage.get(key) ?? null };
+    stubFetch({ status: 200, statusText: 'OK', body: { serializedReturn: Serializer.serialize('what came back') } });
+
+    await createClient().send('what was sent');
+    expect(everythingWritten()).toContain('/service/@test/test/TestService/doThing');
+    expect(everythingWritten()).not.toContain('what was sent');
+    expect(everythingWritten()).not.toContain('what came back');
+
+    group.mockClear();
+    log.mockClear();
+    // The switch as a developer sets it: localStorage.setItem('serviceClient.writeCallBodies', 'on').
+    storage.set('serviceClient.writeCallBodies', 'on');
+    await createClient().send('what was sent');
+    expect(everythingWritten()).toContain('/service/@test/test/TestService/doThing');
+    expect(everythingWritten()).toContain('what was sent');
+    expect(everythingWritten()).toContain('what came back');
+  });
+});
+
 describe('ServiceClient request-init provider (keepalive)', () => {
   const sentInits = (): any[] => (global.fetch as jest.Mock).mock.calls.map(([request]) => request.init);
 

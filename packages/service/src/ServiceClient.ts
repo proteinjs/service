@@ -229,6 +229,16 @@ export class ServiceClient {
    */
   private static logger = new Logger({ name: 'ServiceClient' });
 
+  /**
+   * WHAT A CALL WRITES TO THE CONSOLE: one line as it leaves and one as its answer arrives, each
+   * naming the call's path under its request number. What the call sent and what came back are
+   * written under those lines only where the page's own storage holds this key with the value
+   * `on`, which a developer sets by hand in the browser:
+   * `localStorage.setItem('serviceClient.writeCallBodies', 'on')`. Off unless set, and off where
+   * there is no such storage.
+   */
+  private static readonly CALL_BODIES_SWITCH = 'serviceClient.writeCallBodies';
+
   /** The jitter's draw in [0, 1) — the one source of randomness in the redelivery series. */
   private static random: () => number = Math.random;
 
@@ -393,21 +403,31 @@ export class ServiceClient {
     }
   }
 
-  /** One delivery: serialize, send, deserialize — logged under its request number. */
+  /**
+   * One delivery: serialize, send, deserialize — its path written to the console under its request
+   * number, and what it sent and what came back only where the switch is set (`CALL_BODIES_SWITCH`).
+   */
   private async deliver(args: any[], delivery: Delivery): Promise<any> {
     const serializedArgs = Serializer.serialize(args);
     const requestNumber = ServiceClient.requestCounter;
     ServiceClient.requestCounter++;
-    console.groupCollapsed(`[#${requestNumber}] Sending service request: ${this.servicePath}, args:`);
-    console.log(args);
+    const writeBodies = ServiceClient.writesCallBodies();
+    const sending = `[#${requestNumber}] Sending service request: ${this.servicePath}`;
+    console.groupCollapsed(writeBodies ? `${sending}, args:` : sending);
+    if (writeBodies) {
+      console.log(args);
+    }
     console.groupEnd();
     const serializedReturn = await this._send(this.servicePath, serializedArgs, delivery);
     // An answer with no text is an undefined return (a method that returned nothing).
     const deserializedReturn = serializedReturn === undefined ? undefined : Serializer.deserialize(serializedReturn);
+    const received = `[#${requestNumber}] Received service response: ${this.servicePath}`;
     console.groupCollapsed(
-      `[#${requestNumber}] Received service response: ${this.servicePath}, return:${isVoidReturnType(this.serviceMethod) ? ' (void)' : ''}`
+      writeBodies ? `${received}, return:${isVoidReturnType(this.serviceMethod) ? ' (void)' : ''}` : received
     );
-    console.log(deserializedReturn);
+    if (writeBodies) {
+      console.log(deserializedReturn);
+    }
     console.groupEnd();
 
     return deserializedReturn;
@@ -633,6 +653,15 @@ export class ServiceClient {
   private static keepaliveBytesInFlight(): number {
     const held = getGlobal()[KEEPALIVE_IN_FLIGHT_GLOBAL_KEY];
     return typeof held === 'number' ? held : 0;
+  }
+
+  /** Whether the page's storage holds the switch for a call's bodies: off where there is no storage, or it cannot be read. */
+  private static writesCallBodies(): boolean {
+    try {
+      return getGlobal().localStorage?.getItem(ServiceClient.CALL_BODIES_SWITCH) === 'on';
+    } catch {
+      return false;
+    }
   }
 
   /** A keepalive request leaving (its body's bytes) or settling (the same bytes, negated). */
