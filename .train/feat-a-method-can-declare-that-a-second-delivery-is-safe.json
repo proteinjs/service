@@ -1,0 +1,24 @@
+{
+  "branch": "feat/a-method-can-declare-that-a-second-delivery-is-safe",
+  "packages": ["service"],
+  "suites": [
+    "packages/service/test/ServiceAuth.test.ts",
+    "packages/service/test/ServiceBodyForm.test.ts",
+    "packages/service/test/ServiceClient.test.ts",
+    "packages/service/test/ServiceClientFirstContact.test.ts",
+    "packages/service/test/ServiceClientGatewayStatus.test.ts",
+    "packages/service/test/ServiceClientRedeliveryLog.test.ts",
+    "packages/service/test/ServiceClientResponseBody.test.ts",
+    "packages/service/test/ServiceClientRetryPolicy.test.ts",
+    "packages/service/test/ServiceExecutor.test.ts",
+    "packages/service/test/ServiceExecutorIdempotency.test.ts",
+    "packages/service/test/ServiceExecutorLogging.test.ts",
+    "packages/service/test/ServiceExecutorMultiProcess.test.ts",
+    "packages/service/test/ServiceExecutorReadCoalescing.test.ts",
+    "packages/service/test/ServiceFactoryDebounce.test.ts",
+    "packages/service/test/ServiceRefusal.test.ts",
+    "packages/service/test/ServiceSerializeOnce.test.ts"
+  ],
+  "removes": [],
+  "notes": "ONE COMMIT ON THE LIBRARY'S MAIN (369be683), with its cases. The retry declaration a service factory takes for a method gains a fourth form, { redeliver: true, contactTimeoutMs? }: a method that is safe to send twice is sent again when its answer was not read, under the series a declared read rides, with no idempotency key, with no first-contact watchdog unless the method names a bound of its own, and without the declared-read header (ServiceClient.ts, the accounts in Service.ts and index.ts; three cases in the retry policy's suite and one in the factory's). Nothing changes on the wire or on the server. A MINOR VERSION: one new form of an exported type, nothing removed. NEEDS FIRST: nothing but the library's main. A consumer takes it by its lock on this library's next version."
+}
