@@ -1,6 +1,7 @@
 import { Interface, Method, TypeAliasDeclaration } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import {
+  DECLARED_READ_HEADER,
   IDEMPOTENCY_KEY_HEADER,
   READ_CONTACT_TIMEOUT_MS,
   REDELIVERY_BASE_MS,
@@ -18,7 +19,9 @@ import { ServiceRouter } from '../src/ServiceRouter';
 /**
  * The client's retry policy by class (see ServiceMethodRetry): a declared read is redelivered under
  * a jittered exponential series inside a budget and a total bound; a method declared idempotent is
- * redelivered the same way under one key per call that the server dedupes on; a server's answer of
+ * redelivered the same way under one key per call that the server dedupes on; a method declared safe
+ * to send twice is redelivered the same way with no key, no first-contact bound unless it names one,
+ * and no mark of a declared read; a server's answer of
  * any status is never redelivered; an undeclared method is delivered once. Every outcome below is
  * read off the transport (the requests that left, their bodies, headers and signals) and the call's
  * settlement — with fake timers and the jitter's draw seeded, so every pause is a number.
@@ -376,6 +379,54 @@ describe('a method declared idempotent — one key per call, the server runs it 
     expect(sentRequests()).toHaveLength(2);
     const keys = sentRequests().map((request) => request.init.headers[IDEMPOTENCY_KEY_HEADER]);
     expect(keys[1]).toBe(keys[0]);
+    expect(outcome.state).toBe('pending');
+  });
+});
+
+describe('a method declared safe to send twice — sent again with no key, never given up for being slow unless it names a bound, never a declared read', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    jest.useRealTimers();
+    (ServiceClient as unknown as ClientInternals).random = Math.random;
+  });
+
+  it('a first delivery the transport rejects is sent again and the call resolves: neither delivery says it is a declared read or carries a key', async () => {
+    seedJitter(0.5); // the first pause: 500 ms
+    global.fetch = jest
+      .fn()
+      .mockImplementationOnce(rejectsAtOnce)
+      .mockImplementationOnce(async () => okResponse()) as any;
+    const outcome = track(createClient({ redeliver: true }).send('a'));
+
+    await jest.advanceTimersByTimeAsync(500);
+    expect(outcome).toMatchObject({ state: 'resolved', value: 'ok' });
+    expect(sentRequests()).toHaveLength(2);
+    for (const request of sentRequests()) {
+      expect(request.init.headers[DECLARED_READ_HEADER]).toBeUndefined();
+      expect(request.init.headers[IDEMPOTENCY_KEY_HEADER]).toBeUndefined();
+    }
+  });
+
+  it('a delivery with no headers for four times a read’s bound is one request: not given up, the call still waiting', async () => {
+    global.fetch = neverAnswers() as any;
+    const outcome = track(createClient({ redeliver: true }).send('a'));
+    await jest.advanceTimersByTimeAsync(4 * READ_CONTACT_TIMEOUT_MS);
+    expect(outcome.state).toBe('pending');
+    expect(sentRequests()).toHaveLength(1);
+    expect(sentRequests()[0].init.signal.aborted).toBe(false);
+  });
+
+  it('with a bound named, a delivery with no headers is given up at that bound and sent again', async () => {
+    seedJitter(0.5); // the first pause: 500 ms
+    global.fetch = neverAnswers() as any;
+    const outcome = track(createClient({ redeliver: true, contactTimeoutMs: 20_000 }).send('a'));
+    await jest.advanceTimersByTimeAsync(20_000 - 1);
+    expect(sentRequests()[0].init.signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(sentRequests()[0].init.signal.aborted).toBe(true);
+    await jest.advanceTimersByTimeAsync(500);
+    expect(sentRequests()).toHaveLength(2);
+    expect(sentRequests()[1].init.signal.aborted).toBe(false);
     expect(outcome.state).toBe('pending');
   });
 });

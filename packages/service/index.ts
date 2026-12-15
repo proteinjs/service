@@ -21,7 +21,8 @@ export {
 // the transport rejected the request, or a declared method's first-contact watchdog abandoned it —
 // after the client's own redelivery series: reachedServer is false (contact was never confirmed),
 // attempts counts the deliveries, and a consumer surface reads it to offer a retry in place of what it
-// could not load. The declaration per method at the factory (`'read'` | `{ idempotent: true }`), the
+// could not load. The declaration per method at the factory (`'read'` | `{ idempotent: true }` |
+// `{ redeliver: true }`), the
 // first-contact bound and the redelivery series' numbers are exported beside it, for consumers that
 // bound their own loading states on the same clock; the idempotency key's header name for a server
 // or a proxy that reads it.
