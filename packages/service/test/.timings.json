@@ -1,0 +1,21 @@
+{
+  "about": "Seconds per suite over its last green runs, oldest first; the median is the suite's weight when the land tool cuts this package's shards and a CI leg cuts its share (scripts/ci/DurationSharder.js). Written by the local verify after a green run — a measure, never a gate: a stale or missing file only makes the cut less even.",
+  "suites": {
+    "test/ServiceAuth.test.ts": [0],
+    "test/ServiceBodyForm.test.ts": [0.1],
+    "test/ServiceClient.test.ts": [0.1],
+    "test/ServiceClientFirstContact.test.ts": [0.1],
+    "test/ServiceClientGatewayStatus.test.ts": [0],
+    "test/ServiceClientRedeliveryLog.test.ts": [0],
+    "test/ServiceClientResponseBody.test.ts": [0.1],
+    "test/ServiceClientRetryPolicy.test.ts": [0.9],
+    "test/ServiceExecutor.test.ts": [0],
+    "test/ServiceExecutorIdempotency.test.ts": [0],
+    "test/ServiceExecutorLogging.test.ts": [0.1],
+    "test/ServiceExecutorMultiProcess.test.ts": [0.1],
+    "test/ServiceExecutorReadCoalescing.test.ts": [0.8],
+    "test/ServiceFactoryDebounce.test.ts": [0],
+    "test/ServiceRefusal.test.ts": [0],
+    "test/ServiceSerializeOnce.test.ts": [0.4]
+  }
+}
