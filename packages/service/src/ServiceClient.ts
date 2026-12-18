@@ -59,17 +59,34 @@ export type ServiceRequestInitProvider = (request: {
  *   processes registers a shared ledger (see `ServiceExecutor.setIdempotencyLedger`) before
  *   declaring a method idempotent — a multi-process server with the in-process ledger refuses a
  *   keyed call (see `MULTI_PROCESS_ENV`).
+ * - `{ redeliver: true }`: the declarer asserts that a second delivery does no harm, and nothing
+ *   more. A delivery whose answer was not read is sent again under the same series, budget and total
+ *   bound as a read. What the word does NOT carry: no key, so the server keeps no record of the
+ *   call and runs every delivery that reaches it; no first-contact watchdog, so a request still
+ *   waiting for its headers waits, unless the method names its own `contactTimeoutMs` (set from a
+ *   measured upper bound of the method's own run, not a guess); and no {@link DECLARED_READ_HEADER},
+ *   so the server never joins a delivery to an identical one already running. What it carries beside
+ *   sending again, as every delivery that may be sent again does: the body's bound
+ *   ({@link RESPONSE_BODY_TIMEOUT_MS}) once the headers have arrived, and a proxy's 502 / 503 / 504
+ *   read as an answer never read. Choose it over `'read'` for a method that can be slow at its worst,
+ *   or that is asked because something changed (a joined delivery would be handed a run that began
+ *   before the change), or that writes once in a way a second delivery cannot repeat. A declaration
+ *   that also says `idempotent: true` is delivered keyed.
  * - a number: the earlier grammar — the delivery is retried that many times after ANY failure, a
  *   server's verdict included, one second apart. Kept only for the methods already declared with
- *   it; a method whose redelivery is safe declares `'read'` or `{ idempotent: true }` instead, and
- *   the numeric arm is removed once no declaration uses it.
+ *   it; a method whose redelivery is safe declares `'read'`, `{ idempotent: true }` or
+ *   `{ redeliver: true }` instead, and the numeric arm is removed once no declaration uses it.
  *
  * Undeclared (the default): one delivery, no bound of any kind, no redelivery. A method that may
  * be doing long work on the server before it answers, or applying a change a second delivery would
  * apply again, stays undeclared. A declared method is never debounced (the factory refuses the pair:
  * see {@link ServiceClient.refuseDebouncedDeclaration}).
  */
-export type ServiceMethodRetry = 'read' | { idempotent: true; contactTimeoutMs?: number } | number;
+export type ServiceMethodRetry =
+  | 'read'
+  | { idempotent: true; contactTimeoutMs?: number }
+  | { redeliver: true; contactTimeoutMs?: number }
+  | number;
 
 /**
  * The first-contact bound for a declared method: when no response headers have arrived inside it,
@@ -89,11 +106,13 @@ export type ServiceMethodRetry = 'read' | { idempotent: true; contactTimeoutMs?:
 export const READ_CONTACT_TIMEOUT_MS = 15_000;
 
 /**
- * The body's bound, for a redeliverable delivery (a declared read; a keyed write): once the response
+ * The body's bound, for a redeliverable delivery (a declared read; a keyed write; a method declared
+ * `{ redeliver: true }`): once the response
  * headers have arrived, the body must finish arriving inside it, or the request is abandoned (the
  * same signal aborted — the browser drops the read) and the delivery counts as a lost answer
  * ({@link ServiceTransportError.answerLost}: `reachedServer: true, answered: false`), redelivered
- * under the series — a read is pure; a keyed write replays under its key. The server composes a
+ * under the series — a read is pure; a keyed write replays under its key; a method declared
+ * `{ redeliver: true }` runs again, which its declarer asserted does no harm. The server composes a
  * service answer in full before it sends the headers, so the body is one document following them at
  * once; a body still arriving 30 s after its headers is sitting in a connection that stopped
  * carrying bytes, not waiting on the server. 30 s rather than the first-contact 15 s: a large answer
@@ -205,7 +224,7 @@ const PROXY_STATUSES: readonly number[] = [502, 503, 504];
 
 /** How one delivery is made — set by the method's declared retry (see {@link ServiceMethodRetry}). */
 type Delivery = {
-  /** Whether a delivery whose answer was not read may be sent again (a read; a keyed write). */
+  /** Whether a delivery whose answer was not read may be sent again (a read; a keyed write; a method declared `{ redeliver: true }`). */
   redeliverable: boolean;
   /** The first-contact bound, when the delivery has one. */
   contactTimeoutMs?: number;
@@ -323,8 +342,11 @@ export class ServiceClient {
     if (this.retry === 'read') {
       return this.deliverUnderPolicy(args, undefined, READ_CONTACT_TIMEOUT_MS, true);
     }
-    if (typeof this.retry === 'object' && this.retry !== null && this.retry.idempotent === true) {
+    if (ServiceClient.isKeyed(this.retry)) {
       return this.deliverUnderPolicy(args, ServiceClient.mintIdempotencyKey(), this.retry.contactTimeoutMs, false);
+    }
+    if (ServiceClient.isRedelivered(this.retry)) {
+      return this.deliverUnderPolicy(args, undefined, this.retry.contactTimeoutMs, false);
     }
     if (typeof this.retry === 'number' && this.retry > 0) {
       return this.deliverWithRetries(args, this.retry);
@@ -335,7 +357,8 @@ export class ServiceClient {
   /**
    * The policy for a declared method: every delivery under the first-contact watchdog when the
    * method has one (`contactTimeoutMs` — a read's is {@link READ_CONTACT_TIMEOUT_MS}; a keyed write
-   * has none unless it opted in) and under the body bound; a delivery whose answer was not read is
+   * and a method declared `{ redeliver: true }` have none unless they named one) and under the body
+   * bound; a delivery whose answer was not read is
    * redelivered as a fresh request after a jittered exponential pause, while the budget and the
    * total bound allow; a response of any status is never redelivered. The last transport error
    * carries the count of deliveries made. An idempotent method's key rides every delivery of the call.
@@ -612,15 +635,29 @@ export class ServiceClient {
     };
   }
 
-  /** Whether `retry` declares anything: a read, an idempotent write, or a positive count. */
+  /** Whether `retry` declares anything: a read, an idempotent write, a method safe to send twice, or a positive count. */
   private static isDeclared(retry: ServiceMethodRetry | undefined): boolean {
     if (retry === 'read') {
       return true;
     }
-    if (typeof retry === 'object' && retry !== null && retry.idempotent === true) {
+    if (ServiceClient.isKeyed(retry) || ServiceClient.isRedelivered(retry)) {
       return true;
     }
     return typeof retry === 'number' && retry > 0;
+  }
+
+  /** Whether `retry` is the keyed form, `{ idempotent: true }`. */
+  private static isKeyed(
+    retry: ServiceMethodRetry | undefined
+  ): retry is { idempotent: true; contactTimeoutMs?: number } {
+    return typeof retry === 'object' && retry !== null && 'idempotent' in retry && retry.idempotent === true;
+  }
+
+  /** Whether `retry` is the form with no key, `{ redeliver: true }`. */
+  private static isRedelivered(
+    retry: ServiceMethodRetry | undefined
+  ): retry is { redeliver: true; contactTimeoutMs?: number } {
+    return typeof retry === 'object' && retry !== null && 'redeliver' in retry && retry.redeliver === true;
   }
 
   /** The n-th redelivery's pause: full jitter over the capped exponential series (see {@link REDELIVERY_BASE_MS}). */

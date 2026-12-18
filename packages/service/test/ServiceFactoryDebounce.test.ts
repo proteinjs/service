@@ -43,6 +43,12 @@ describe('a declared method with a debounce config', () => {
     ).toThrow(/doThing.*cannot be debounced/);
   });
 
+  it('is refused for a method declared safe to send twice, as for every other declaration', () => {
+    expect(() =>
+      serviceFactory<TestService>(SERVICE_NAME, { doThing: { waitTime: 10 } }, { doThing: { redeliver: true } })
+    ).toThrow(/@test\/test\/TestService\.doThing.*cannot be debounced/);
+  });
+
   it('is refused by the client itself — the owner of both fields', () => {
     expect(() => new ServiceClient(`/service/${SERVICE_NAME}/doThing`, method(), new Debouncer(10), 'read')).toThrow(
       /cannot be debounced/

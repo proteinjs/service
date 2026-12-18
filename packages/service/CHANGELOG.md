@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [1.11.0](https://github.com/proteinjs/service/compare/@proteinjs/service@1.10.0...@proteinjs/service@1.11.0) (2026-12-16)
+
+
+### Features
+
+* **service:** a method can declare that a second delivery is safe ([d722155](https://github.com/proteinjs/service/commit/d7221556375cdd33d77dbed54b912466aeedc46b))
+
+
+
+
+
 # [1.10.0](https://github.com/proteinjs/service/compare/@proteinjs/service@1.9.0...@proteinjs/service@1.10.0) (2026-10-14)
 
 
