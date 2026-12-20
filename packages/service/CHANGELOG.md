@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [1.12.0](https://github.com/proteinjs/service/compare/@proteinjs/service@1.11.0...@proteinjs/service@1.12.0) (2026-12-20)
+
+
+### Features
+
+* **service:** a call writes its path to the console, and its bodies only where a developer asks ([55652d8](https://github.com/proteinjs/service/commit/55652d839bbdf666622d92a9f9b6e65f64621f8a))
+* **service:** a method can keep its arguments out of every log entry ([f95dc11](https://github.com/proteinjs/service/commit/f95dc119fa391110df880eb968a464dec42f2b1b))
+
+
+
+
+
 # [1.11.0](https://github.com/proteinjs/service/compare/@proteinjs/service@1.10.0...@proteinjs/service@1.11.0) (2026-12-16)
 
 
