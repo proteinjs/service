@@ -1,0 +1,29 @@
+{
+  "branch": "feat/a-call-ends-at-a-limit-its-user-sets",
+  "packages": ["service"],
+  "suites": [
+    "packages/service/test/ServiceAuth.test.ts",
+    "packages/service/test/ServiceBodyForm.test.ts",
+    "packages/service/test/ServiceClient.test.ts",
+    "packages/service/test/ServiceClientFirstContact.test.ts",
+    "packages/service/test/ServiceClientGatewayStatus.test.ts",
+    "packages/service/test/ServiceClientRedeliveryLog.test.ts",
+    "packages/service/test/ServiceClientResponseBody.test.ts",
+    "packages/service/test/ServiceClientRetryPolicy.test.ts",
+    "packages/service/test/ServiceExecutor.test.ts",
+    "packages/service/test/ServiceExecutorIdempotency.test.ts",
+    "packages/service/test/ServiceExecutorLogging.test.ts",
+    "packages/service/test/ServiceExecutorMultiProcess.test.ts",
+    "packages/service/test/ServiceExecutorReadCoalescing.test.ts",
+    "packages/service/test/ServiceFactoryDebounce.test.ts",
+    "packages/service/test/ServiceRefusal.test.ts",
+    "packages/service/test/ServiceSerializeOnce.test.ts"
+  ],
+  "removes": [],
+  "section": {
+    "heading": "## Requests — A call can end at a limit its user sets",
+    "text": "- **A call can end at a limit its user sets.** An application sets one limit for every call, a method that honestly runs long says so, and with no limit set nothing changes.",
+    "smoke": []
+  },
+  "notes": "ONE COMMIT ON THE LIBRARY'S MAIN (50fee6a2), with its cases. An application can set one limit for every call (ServiceClient.setCallTimeoutMs, unset by default). A call under it gets one clock, from the moment its first delivery leaves until its answer is read in full, the body included: at the limit the request on the wire is given up and the call rejects with the typed transport error (stalled; reachedServer by whether the response headers had arrived), a call waiting between two deliveries rejects with its last delivery's failure, and nothing more of the call leaves. A method that runs long says so in the service factory's new fourth argument (ServiceLongRunningConfig) and its calls get no clock. With no limit set nothing changes: no clock is made and no request gains a signal (ServiceClient.ts, Service.ts, ServiceTransportError.ts, index.ts; eight cases in four standing suites: three in the first-contact suite, three in the retry policy's, one in the response body's and one in the client's own). Nothing changes on the wire or on the server. A MINOR VERSION: one new static of the client, one new exported type, one new optional argument of the factory and of the client's constructor, one new optional field of an error maker's options, nothing removed. NEEDS FIRST: nothing but the library's main. A consumer takes it by its lock on this library's next version."
+}
