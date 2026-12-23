@@ -1,4 +1,4 @@
-import { Interface, Method, TypeAliasDeclaration } from '@proteinjs/reflection';
+import { Interface, Method, SourceRepository, TypeAliasDeclaration } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import {
   DECLARED_READ_HEADER,
@@ -12,7 +12,7 @@ import {
   ServiceMethodRetry,
 } from '../src/ServiceClient';
 import { ServiceTransportError } from '../src/ServiceTransportError';
-import { Service } from '../src/Service';
+import { Service, serviceFactory } from '../src/Service';
 import { ServiceExecutor } from '../src/ServiceExecutor';
 import { ServiceRouter } from '../src/ServiceRouter';
 
@@ -22,7 +22,9 @@ import { ServiceRouter } from '../src/ServiceRouter';
  * redelivered the same way under one key per call that the server dedupes on; a method declared safe
  * to send twice is redelivered the same way with no key, no first-contact bound unless it names one,
  * and no mark of a declared read; a server's answer of
- * any status is never redelivered; an undeclared method is delivered once. Every outcome below is
+ * any status is never redelivered; an undeclared method is delivered once. Under a limit the
+ * application set for every call, a call of any class ends at the limit and nothing more of it
+ * leaves — unless its method declared at the factory that it runs long. Every outcome below is
  * read off the transport (the requests that left, their bodies, headers and signals) and the call's
  * settlement — with fake timers and the jitter's draw seeded, so every pause is a number.
  */
@@ -270,6 +272,37 @@ describe('a declared read — the backoff series', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it('under a limit shorter than the series’ own bound, a read whose deliveries never answer ends at the limit, and no delivery leaves after it — not once the widest pause has passed', async () => {
+    seedJitter(0.5); // the pauses: 500 ms, then 1000 ms
+    // 20 s: past the first delivery's watchdog, with the second delivery on the wire.
+    const limitMs = READ_CONTACT_TIMEOUT_MS + 5_000;
+    expect(limitMs).toBeLessThan(REDELIVERY_TOTAL_BOUND_MS);
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = neverAnswers() as any;
+      const outcome = track(createClient('read').send('a'));
+
+      // The first delivery stalls at its own watchdog; the second leaves after the first pause.
+      await jest.advanceTimersByTimeAsync(READ_CONTACT_TIMEOUT_MS + 500);
+      expect(sentRequests()).toHaveLength(2);
+      expect(outcome.state).toBe('pending');
+
+      // The limit: the second delivery is given up and the call rejects at once, with no pause.
+      await jest.advanceTimersByTimeAsync(limitMs - READ_CONTACT_TIMEOUT_MS - 500);
+      expect(outcome.state).toBe('rejected');
+      expect(sentRequests()[1].init.signal.aborted).toBe(true);
+      expect(outcome.error).toMatchObject({ reachedServer: false, stalled: true, attempts: 2 });
+
+      await jest.advanceTimersByTimeAsync(REDELIVERY_CAP_MS);
+      expect(sentRequests()).toHaveLength(2);
+      await jest.advanceTimersByTimeAsync(REDELIVERY_TOTAL_BOUND_MS);
+      expect(sentRequests()).toHaveLength(2);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+    }
+  });
+
   it('the jitter draws the whole pause: a draw of 0 redelivers at once', async () => {
     seedJitter(0);
     global.fetch = jest
@@ -416,6 +449,28 @@ describe('a method declared safe to send twice — sent again with no key, never
     expect(sentRequests()[0].init.signal.aborted).toBe(false);
   });
 
+  it('under a limit the application set for every call, with no bound of its own: a first delivery that never answers ends at the limit and is not sent again — one request, the typed error', async () => {
+    const limitMs = 2 * READ_CONTACT_TIMEOUT_MS;
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = neverAnswers() as any;
+      const outcome = track(createClient({ redeliver: true }).send('a'));
+      await jest.advanceTimersByTimeAsync(limitMs - 1);
+      expect(outcome.state).toBe('pending');
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(outcome.state).toBe('rejected');
+      expect(sentRequests()[0].init.signal.aborted).toBe(true);
+      expect(outcome.error).toMatchObject({ reachedServer: false, stalled: true, attempts: 1 });
+
+      await jest.advanceTimersByTimeAsync(REDELIVERY_CAP_MS);
+      expect(sentRequests()).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+    }
+  });
+
   it('with a bound named, a delivery with no headers is given up at that bound and sent again', async () => {
     seedJitter(0.5); // the first pause: 500 ms
     global.fetch = neverAnswers() as any;
@@ -428,6 +483,44 @@ describe('a method declared safe to send twice — sent again with no key, never
     expect(sentRequests()).toHaveLength(2);
     expect(sentRequests()[1].init.signal.aborted).toBe(false);
     expect(outcome.state).toBe('pending');
+  });
+});
+
+describe('a method that declares at the factory that it runs long — the limit an application set for every call does not end its call', () => {
+  interface TestService extends Service {
+    doThing(arg: string): Promise<string>;
+  }
+
+  const SERVICE_NAME = '@test/test/TestService';
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // The interface the factory builds the service from, as a package's generated index registers one.
+    const method = new Method('doThing', undefined, true, false, false, false, 'public', []);
+    SourceRepository.get().flattenedSourceGraph.interfaces[SERVICE_NAME] = new Interface(
+      '@test/test',
+      'TestService',
+      [],
+      [method]
+    );
+  });
+  afterEach(() => {
+    ServiceClient.setCallTimeoutMs(undefined);
+    delete SourceRepository.get().flattenedSourceGraph.interfaces[SERVICE_NAME];
+    jest.useRealTimers();
+  });
+
+  it('a method named in longRunning, its transport never answering, is still waiting at four times the limit: one request, not given up', async () => {
+    const limitMs = READ_CONTACT_TIMEOUT_MS;
+    ServiceClient.setCallTimeoutMs(limitMs);
+    global.fetch = neverAnswers() as any;
+    const service = serviceFactory<TestService>(SERVICE_NAME, undefined, undefined, { doThing: true })();
+    const outcome = track(service.doThing('a'));
+    await jest.advanceTimersByTimeAsync(4 * limitMs);
+    expect(outcome.state).toBe('pending');
+    expect(sentRequests()).toHaveLength(1);
+    expect(sentRequests()[0].url).toBe(SERVICE_PATH);
+    expect(sentRequests()[0].init.signal).toBeUndefined();
   });
 });
 

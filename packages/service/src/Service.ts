@@ -18,12 +18,25 @@ type KeysWithoutService<T extends Service> = Diff<KeysWithoutIndexSignature<T>, 
  * Per method, how the client may retry it — the declarer's assertion, never inferred from a name
  * (see {@link ServiceMethodRetry}): `'read'` for a method that reads and answers,
  * `{ idempotent: true }` for a write the server may see twice (one key per call, deduplicated on the
- * server), `{ redeliver: true }` for a method a second delivery does no harm to (no key, never given
- * up for being slow unless it names a bound, never joined on the server), the earlier numeric count
+ * server), `{ redeliver: true }` for a method a second delivery does no harm to (no key, no bound of
+ * its own for being slow unless it names one, never joined on the server), the earlier numeric count
  * where one is declared, nothing for every other method.
  */
 export type ServiceRetryConfig<T extends Service> = {
   [K in KeysWithoutService<T>]?: ServiceMethodRetry;
+};
+
+/**
+ * Per method, whether it runs long — the declarer's assertion, like the retry, never inferred from a
+ * name: `true` for a method whose call may honestly outlast the limit an application sets for every
+ * call (see {@link ServiceClient.setCallTimeoutMs}) — a large body to send or to read, long work on
+ * the server before it answers. A call of such a method gets no clock under that limit and waits as
+ * long as it takes; everything else about its delivery stays as its retry declaration says. Nothing
+ * for every other method. It is not a retry declaration (a method that runs long may be debounced),
+ * and with no limit set it changes nothing.
+ */
+export type ServiceLongRunningConfig<T extends Service> = {
+  [K in KeysWithoutService<T>]?: true;
 };
 
 interface DebounceConfig {
@@ -99,12 +112,15 @@ function getOrCreateDebouncer(methodName: string, config: DebounceConfig): Debou
  * @param retry per method, how the client may retry it (`'read'` for a method that reads and answers;
  *   `{ idempotent: true }` for a write deduplicated on the server by the call's key;
  *   `{ redeliver: true }` for a method a second delivery does no harm to)
+ * @param longRunning per method, `true` for a method that runs long: its calls are not ended by the
+ *   limit an application sets for every call (see {@link ServiceLongRunningConfig})
  * @returns a function that creates a Service
  */
 export const serviceFactory = <T extends Service>(
   serviceInterfaceQualifiedName: string,
   debouncer?: ServiceDebounceConfig<T>,
-  retry?: ServiceRetryConfig<T>
+  retry?: ServiceRetryConfig<T>,
+  longRunning?: ServiceLongRunningConfig<T>
 ): (() => T) => {
   // A declared method is never debounced (see ServiceClient.refuseDebouncedDeclaration): refused
   // here, at the consumer's module load, over the two configs — before any service is made.
@@ -126,6 +142,7 @@ export const serviceFactory = <T extends Service>(
       const methodName = method.name as KeysWithoutService<T>;
 
       const methodRetry = retry?.[methodName];
+      const methodLongRunning = longRunning?.[methodName];
 
       let methodDebouncer: Debouncer | undefined;
       if (debouncer) {
@@ -139,7 +156,7 @@ export const serviceFactory = <T extends Service>(
         }
       }
 
-      const serviceClient = new ServiceClient(servicePath, method, methodDebouncer, methodRetry);
+      const serviceClient = new ServiceClient(servicePath, method, methodDebouncer, methodRetry, methodLongRunning);
       service[methodName] = serviceClient.send.bind(serviceClient);
     }
 

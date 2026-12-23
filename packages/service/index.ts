@@ -9,8 +9,10 @@ export { ServiceError } from './src/ServiceExecutor';
 // answers with its status and the executor logs it at WARN — a refusal, never a failure.
 export { ServiceRefusal, ServiceRefusalStatus } from './src/ServiceRefusal';
 // ServiceClient is the one HTTP transport every service call flows through; exported for the
-// app-level owners of ambient client-context headers (see setDefaultHeadersProvider) and of
-// per-request transport options such as keepalive (see setRequestInitProvider).
+// app-level owners of ambient client-context headers (see setDefaultHeadersProvider), of
+// per-request transport options such as keepalive (see setRequestInitProvider), and of the limit
+// every call ends at (see setCallTimeoutMs: unset by default; a method that runs long says so at
+// the factory, with ServiceLongRunningConfig).
 export {
   ServiceClient,
   ServiceRequestHeadersProvider,
@@ -21,7 +23,9 @@ export {
 // the transport rejected the request, or a declared method's first-contact watchdog abandoned it —
 // after the client's own redelivery series: reachedServer is false (contact was never confirmed),
 // attempts counts the deliveries, and a consumer surface reads it to offer a retry in place of what it
-// could not load. The declaration per method at the factory (`'read'` | `{ idempotent: true }` |
+// could not load. It is also what a call rejects with when the limit its application set gave up the
+// request on the wire (stalled; reachedServer false before the response headers, true once they have
+// arrived). The declaration per method at the factory (`'read'` | `{ idempotent: true }` |
 // `{ redeliver: true }`), the
 // first-contact bound and the redelivery series' numbers are exported beside it, for consumers that
 // bound their own loading states on the same clock; the idempotency key's header name for a server

@@ -1,9 +1,11 @@
 /**
  * A service call whose answer was never read. Either the call produced NO response — the
  * transport rejected the request (the network refused it before it was sent, or the connection
- * died under it), or a declared method's first-contact watchdog found no response headers inside
- * its bound and abandoned the request — or the response's headers arrived and its BODY did not:
- * the connection died or stopped carrying bytes after the headers, inside the body's own bound.
+ * died under it), or a clock found no response headers inside its bound and abandoned the request
+ * (a declared method's first-contact watchdog, or the limit an application set for the whole call:
+ * see `ServiceClient.setCallTimeoutMs`) — or the response's headers arrived and its BODY did not:
+ * the connection died or stopped carrying bytes after the headers, inside the body's own bound, or
+ * the call reached its application's limit while the body was still arriving.
  *
  * `reachedServer` tells the two apart. False: contact was never confirmed — what the server made
  * of the request is UNKNOWN, not known to have been dropped. True: the server answered (its
@@ -13,9 +15,10 @@
  * full, of any status, is never this error: the server's answer is the caller's to read.
  *
  * `attempts` counts the deliveries the client made before giving up (the redelivery series of a
- * declared method stamps it); `stalled` says a watchdog abandoned the last request rather than
- * the transport rejecting it. Read by shape ({@link ServiceTransportError.is}), so an error thrown
- * through a duplicate copy of this package is still one.
+ * declared method stamps it); `stalled` says a clock abandoned the last request — a watchdog, or
+ * the application's limit for the call — rather than the transport rejecting it. Read by shape
+ * ({@link ServiceTransportError.is}), so an error thrown through a duplicate copy of this package
+ * is still one.
  */
 export class ServiceTransportError extends Error {
   private static readonly NAME = 'ServiceTransportError';
@@ -25,7 +28,7 @@ export class ServiceTransportError extends Error {
   readonly reachedServer: boolean;
   /** Always false: the answer was not read in full (see the class doc). */
   readonly answered: boolean;
-  /** True when a watchdog (first contact, or the body's) abandoned the request; false when the transport rejected it. */
+  /** True when a clock abandoned the request (a first-contact or body watchdog, or the application's limit for the call); false when the transport rejected it. */
   readonly stalled: boolean;
   /** The deliveries made before this error was thrown — the redelivery loop stamps it. */
   attempts: number;
@@ -73,7 +76,11 @@ export class ServiceTransportError extends Error {
     );
   }
 
-  /** The first-contact watchdog abandoned the request: no response headers inside `boundMs`. */
+  /**
+   * A clock abandoned the request before any response headers arrived — a declared method's
+   * first-contact watchdog, or the limit an application set for the whole call: no response inside
+   * `boundMs`, that clock's own bound.
+   */
   static stalled(servicePath: string, boundMs: number): ServiceTransportError {
     return new ServiceTransportError(
       `No response from ${servicePath} within ${boundMs} ms — the request may never have left this client`,
@@ -91,15 +98,15 @@ export class ServiceTransportError extends Error {
 
   /**
    * The response headers arrived and the body did not: the body's bound abandoned the read
-   * (`stalled`, with `boundMs`), or the connection died under it (`cause`).
+   * (`stalled`, with `boundMs`), the call reached the limit its application set while the body was
+   * still arriving (`stalled`, with `callTimeoutMs` — that clock started with the call, not at the
+   * headers), or the connection died under it (`cause`).
    */
   static answerLost(
     servicePath: string,
-    options: { stalled: boolean; boundMs?: number; cause?: unknown; requestId?: string }
+    options: { stalled: boolean; boundMs?: number; callTimeoutMs?: number; cause?: unknown; requestId?: string }
   ): ServiceTransportError {
-    const why = options.stalled
-      ? `its body did not finish arriving within ${options.boundMs} ms of its headers`
-      : `the connection died under its body: ${ServiceTransportError.messageOf(options.cause)}`;
+    const why = ServiceTransportError.whyAnswerLost(options);
     return new ServiceTransportError(`The server answered ${servicePath} but the answer was lost — ${why}`, {
       servicePath,
       reachedServer: true,
@@ -121,6 +128,22 @@ export class ServiceTransportError extends Error {
    */
   static isNotReached(error: unknown): boolean {
     return ServiceTransportError.is(error) && error.reachedServer === false;
+  }
+
+  /** Why an answer whose headers arrived was lost, in the message's words (see {@link ServiceTransportError.answerLost}). */
+  private static whyAnswerLost(options: {
+    stalled: boolean;
+    boundMs?: number;
+    callTimeoutMs?: number;
+    cause?: unknown;
+  }): string {
+    if (!options.stalled) {
+      return `the connection died under its body: ${ServiceTransportError.messageOf(options.cause)}`;
+    }
+    if (options.callTimeoutMs !== undefined) {
+      return `its body had not finished arriving when the call reached its limit of ${options.callTimeoutMs} ms`;
+    }
+    return `its body did not finish arriving within ${options.boundMs} ms of its headers`;
   }
 
   private static messageOf(cause: unknown): string {

@@ -77,10 +77,15 @@ export type ServiceRequestInitProvider = (request: {
  *   it; a method whose redelivery is safe declares `'read'`, `{ idempotent: true }` or
  *   `{ redeliver: true }` instead, and the numeric arm is removed once no declaration uses it.
  *
- * Undeclared (the default): one delivery, no bound of any kind, no redelivery. A method that may
- * be doing long work on the server before it answers, or applying a change a second delivery would
- * apply again, stays undeclared. A declared method is never debounced (the factory refuses the pair:
- * see {@link ServiceClient.refuseDebouncedDeclaration}).
+ * Undeclared (the default): one delivery, no bound of the method's own, no redelivery. A method that
+ * may be doing long work on the server before it answers, or applying a change a second delivery
+ * would apply again, stays undeclared. A declared method is never debounced (the factory refuses the
+ * pair: see {@link ServiceClient.refuseDebouncedDeclaration}).
+ *
+ * Beside every declaration stands the one bound that is not a method's own: the limit an application
+ * may set for every call ({@link ServiceClient.setCallTimeoutMs}). Where one is set, a call of any
+ * method, declared or not, ends at it — unless the method declared at the factory that it runs long
+ * (see `ServiceLongRunningConfig`). With none set, the declarations above are the whole of it.
  */
 export type ServiceMethodRetry =
   | 'read'
@@ -118,8 +123,11 @@ export const READ_CONTACT_TIMEOUT_MS = 15_000;
  * carrying bytes, not waiting on the server. 30 s rather than the first-contact 15 s: a large answer
  * on the slowest link a page is used on (a few hundred kbit/s) is a few megabytes in 30 s — more
  * than any one service answer — so an honest slow download is never abandoned. Declared methods
- * only, like every bound here: an undeclared method's request carries no signal and reads its body
- * as it always did — every retry behaviour is a method's own opt-in.
+ * only, like the first-contact bound: an undeclared method's body is never held to this clock, and
+ * with no limit set for the application's calls its request carries no signal and reads its body as
+ * it always did — every retry behaviour is a method's own opt-in. The one bound that is not a
+ * method's own is the limit an application sets for a whole call
+ * ({@link ServiceClient.setCallTimeoutMs}), which runs over the body of every call it clocks.
  */
 export const RESPONSE_BODY_TIMEOUT_MS = 30_000;
 
@@ -214,6 +222,13 @@ const REQUEST_INIT_PROVIDER_GLOBAL_KEY = '__proteinjs_service_requestInitProvide
 const KEEPALIVE_IN_FLIGHT_GLOBAL_KEY = '__proteinjs_service_keepaliveBytesInFlight';
 
 /**
+ * The limit every call ends at ({@link ServiceClient.setCallTimeoutMs}), on the same global slot and
+ * for the same reason: the application sets it once for the page, and a call made through any copy
+ * of this module ends at it.
+ */
+const CALL_TIMEOUT_GLOBAL_KEY = '__proteinjs_service_callTimeoutMs';
+
+/**
  * The statuses a proxy in front of the server answers with when no server answered — a load
  * balancer's "bad gateway", "unavailable", "gateway timeout". One of these WITHOUT the router's
  * body (`{ error: <message> }`) came from the proxy, not from a server process: for a redeliverable
@@ -232,6 +247,8 @@ type Delivery = {
   headers?: { [headerName: string]: string };
   /** Whether the method is declared `'read'`: the delivery carries {@link DECLARED_READ_HEADER}. */
   declaredRead?: boolean;
+  /** The call's clock, when the call is under the application's limit (see {@link CallClock}): the delivery is given up when it runs out. */
+  clock?: CallClock;
 };
 
 const getGlobal = (): any => (typeof window !== 'undefined' ? window : globalThis);
@@ -305,6 +322,44 @@ export class ServiceClient {
   }
 
   /**
+   * The limit every call ends at: the application's own number of milliseconds, the same for every
+   * call this client sends. A method's own bounds (a declared method's first-contact watchdog, the
+   * body's bound) describe that METHOD; this describes the APPLICATION — how long a caller of any
+   * method may be kept waiting for an answer before the wait is given up, so that nothing waits
+   * without end on a request that will never be answered.
+   *
+   * One clock for a whole call: it starts as the call's first delivery leaves (for a debounced
+   * call, when the debouncer runs it) and runs until the call's answer is read in full, the body
+   * included, across every redelivery and every pause between two. When it runs out, the request on
+   * the wire is given up (its signal aborted) and the call rejects with a
+   * {@link ServiceTransportError} — `stalled`, with `reachedServer` false before the response
+   * headers and true once they have arrived; a call waiting between two deliveries rejects with
+   * its last delivery's failure, as that delivery threw it; and nothing more of the call leaves.
+   * The server does not cancel a method a client gives up: the limit ends the caller's wait, never
+   * the server's work.
+   *
+   * A method that honestly runs long (a large body to send or to read, long work on the server
+   * before it answers) declares so at the service factory (see `ServiceLongRunningConfig`), and its
+   * calls get no clock.
+   *
+   * `undefined` clears the limit. With none set — the default — no call is clocked and every
+   * delivery is made exactly as its method declared. Anything but a positive, finite number of
+   * milliseconds is refused. The limit is read as each call starts: setting or clearing it does not
+   * touch a call already under way.
+   *
+   * ONE slot by design, on the global object: one owner of the limit per page, read by every copy
+   * of this module in it.
+   */
+  static setCallTimeoutMs(timeoutMs: number | undefined): void {
+    if (timeoutMs !== undefined && !(typeof timeoutMs === 'number' && isFinite(timeoutMs) && timeoutMs > 0)) {
+      throw new Error(
+        `ServiceClient.setCallTimeoutMs: a call's limit is a positive, finite number of milliseconds, or undefined for no limit — got ${String(timeoutMs)}`
+      );
+    }
+    getGlobal()[CALL_TIMEOUT_GLOBAL_KEY] = timeoutMs;
+  }
+
+  /**
    * A method with a retry declaration is never debounced: the debouncer runs the call later and
    * hands the caller nothing, so the call's value and the typed transport error the declaration
    * exists to deliver would reach no one. Refused here, where the two meet — by the constructor,
@@ -319,11 +374,17 @@ export class ServiceClient {
     }
   }
 
+  /**
+   * @param longRunning whether the method declared at the service factory that it runs long (see
+   *   `ServiceLongRunningConfig`): its calls get no clock under the limit an application sets for
+   *   every call ({@link ServiceClient.setCallTimeoutMs})
+   */
   constructor(
     private servicePath: string,
     private serviceMethod: Method,
     private debouncer?: Debouncer,
-    private retry?: ServiceMethodRetry
+    private retry?: ServiceMethodRetry,
+    private longRunning?: boolean
   ) {
     ServiceClient.refuseDebouncedDeclaration(servicePath, debouncer !== undefined, retry);
   }
@@ -337,21 +398,55 @@ export class ServiceClient {
     }
   }
 
-  /** The delivery under the method's declared retry (see {@link ServiceMethodRetry}). */
+  /**
+   * Every call passes here, as its first delivery is about to leave. It is delivered under the
+   * method's declared retry (see {@link ServiceMethodRetry}) — and, where the application set a limit
+   * for every call and the method did not declare that it runs long, under one clock for the whole
+   * call (see {@link ServiceClient.setCallTimeoutMs}), started here. With no limit set this is the
+   * declared delivery and nothing else.
+   */
   private executeWithRetry(args: any[]): Promise<any> {
+    const callTimeoutMs = this.longRunning ? undefined : ServiceClient.callTimeoutMs();
+    if (callTimeoutMs === undefined) {
+      return this.deliverAsDeclared(args, undefined);
+    }
+    return this.deliverUnderClock(args, new CallClock(callTimeoutMs));
+  }
+
+  /**
+   * A call under the application's limit: delivered as its method declared, with its clock already
+   * running, and the clock stopped when the call settles — however it settles — so that no timer is
+   * left behind.
+   */
+  private async deliverUnderClock(args: any[], clock: CallClock): Promise<any> {
+    try {
+      return await this.deliverAsDeclared(args, clock);
+    } finally {
+      clock.stop();
+    }
+  }
+
+  /** The delivery under the method's declared retry (see {@link ServiceMethodRetry}); `clock` is the call's own, when the call has one. */
+  private deliverAsDeclared(args: any[], clock: CallClock | undefined): Promise<any> {
     if (this.retry === 'read') {
-      return this.deliverUnderPolicy(args, undefined, READ_CONTACT_TIMEOUT_MS, true);
+      return this.deliverUnderPolicy(args, undefined, READ_CONTACT_TIMEOUT_MS, true, clock);
     }
     if (ServiceClient.isKeyed(this.retry)) {
-      return this.deliverUnderPolicy(args, ServiceClient.mintIdempotencyKey(), this.retry.contactTimeoutMs, false);
+      return this.deliverUnderPolicy(
+        args,
+        ServiceClient.mintIdempotencyKey(),
+        this.retry.contactTimeoutMs,
+        false,
+        clock
+      );
     }
     if (ServiceClient.isRedelivered(this.retry)) {
-      return this.deliverUnderPolicy(args, undefined, this.retry.contactTimeoutMs, false);
+      return this.deliverUnderPolicy(args, undefined, this.retry.contactTimeoutMs, false, clock);
     }
     if (typeof this.retry === 'number' && this.retry > 0) {
-      return this.deliverWithRetries(args, this.retry);
+      return this.deliverWithRetries(args, this.retry, clock);
     }
-    return this.deliver(args, { redeliverable: false });
+    return this.deliver(args, { redeliverable: false, clock });
   }
 
   /**
@@ -360,20 +455,22 @@ export class ServiceClient {
    * and a method declared `{ redeliver: true }` have none unless they named one) and under the body
    * bound; a delivery whose answer was not read is
    * redelivered as a fresh request after a jittered exponential pause, while the budget and the
-   * total bound allow; a response of any status is never redelivered. The last transport error
+   * total bound allow and the call's clock, when it has one, has not run out; a response of any
+   * status is never redelivered. The last transport error
    * carries the count of deliveries made. An idempotent method's key rides every delivery of the call.
    */
   private async deliverUnderPolicy(
     args: any[],
     idempotencyKey: string | undefined,
     contactTimeoutMs: number | undefined,
-    declaredRead: boolean
+    declaredRead: boolean,
+    clock: CallClock | undefined
   ): Promise<any> {
     const headers = idempotencyKey === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
     const startedAt = Date.now();
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.deliver(args, { redeliverable: true, contactTimeoutMs, headers, declaredRead });
+        return await this.deliver(args, { redeliverable: true, contactTimeoutMs, headers, declaredRead, clock });
       } catch (error) {
         if (!ServiceTransportError.is(error)) {
           throw error;
@@ -383,7 +480,7 @@ export class ServiceClient {
           throw error;
         }
         const pause = ServiceClient.redeliveryPause(attempt - 1);
-        if (Date.now() + pause - startedAt >= REDELIVERY_TOTAL_BOUND_MS) {
+        if (ServiceClient.seriesIsOver(startedAt, pause, clock)) {
           throw error;
         }
         ServiceClient.logger.warn({
@@ -400,8 +497,9 @@ export class ServiceClient {
         await ServiceClient.pause(pause);
         // Checked again on the far side of the pause: a timer fires late when the page was
         // suspended under it (a phone backgrounded mid-series resumes with the clock minutes on),
-        // and a redelivery that leaves then is past the bound by any clock but the timer's.
-        if (Date.now() - startedAt >= REDELIVERY_TOTAL_BOUND_MS) {
+        // and a redelivery that leaves then is past the bound by any clock but the timer's. The
+        // call's own clock, when it has one, can run out under the pause too.
+        if (ServiceClient.seriesIsOver(startedAt, 0, clock)) {
           throw error;
         }
       }
@@ -410,18 +508,25 @@ export class ServiceClient {
 
   /**
    * The per-method count: the delivery is retried `retries` times after ANY failure — a server's
-   * verdict included — one second apart.
+   * verdict included — one second apart, while the call's clock, when it has one, has not run out:
+   * once it has, nothing more of the call leaves, and the call rejects with its last delivery's
+   * failure as that delivery threw it.
    */
-  private async deliverWithRetries(args: any[], retries: number): Promise<any> {
+  private async deliverWithRetries(args: any[], retries: number, clock: CallClock | undefined): Promise<any> {
     const maxAttempts = 1 + retries;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        return await this.deliver(args, { redeliverable: false });
+        return await this.deliver(args, { redeliverable: false, clock });
       } catch (error) {
-        if (attempt === maxAttempts - 1) {
+        // The call's clock is read before the wait (when it ran out under the delivery that just
+        // failed, there is nothing to wait for) and again after it (it can run out under the wait).
+        if (attempt === maxAttempts - 1 || clock?.ranOut) {
           throw error;
         }
         await ServiceClient.pause(1000);
+        if (clock?.ranOut) {
+          throw error;
+        }
       }
     }
   }
@@ -462,11 +567,16 @@ export class ServiceClient {
    * request (its signal aborted — the browser drops the stalled transfer, so a redelivery is a fresh
    * request) when no response headers have arrived inside the bound, and once the headers have
    * arrived the body's own bound ({@link RESPONSE_BODY_TIMEOUT_MS}) takes over the same signal. A
-   * request whose answer was not read — the transport rejected it, a watchdog fired, or the
+   * delivery of a call under the application's limit ({@link ServiceClient.setCallTimeoutMs}) rides
+   * a signal too, whatever its method declared: the call's clock gives the request up through that
+   * one signal, and through the same stall mark, at whichever stage it runs out. A
+   * request whose answer was not read — the transport rejected it, a clock gave it up, or the
    * connection died under the body — throws a {@link ServiceTransportError} (`reachedServer` false
    * before the headers, true after); a response read in full, of any status, is the server's
-   * answer and is read as before. An undeclared method's request carries no signal and no bound,
-   * and reads its body as it always did; only the transport's own rejection is typed for it.
+   * answer and is read as before. An undeclared method's request, in a call under no limit, carries
+   * no signal and no bound, and reads its body as it always did; only the transport's own rejection
+   * — and, under a limit, the limit's own end — is typed for it. A clock that runs out while a
+   * response of another status than 200 is being read leaves that status's own error.
    * A 502 / 503 / 504 with no server answer in its body is a proxy's, not the server's: a transport
    * failure for a redeliverable delivery ({@link ServiceTransportError.unserved}), a verdict for any
    * other. The delivery's `headers` are the call's own (an idempotency key), set after the ambient
@@ -474,14 +584,15 @@ export class ServiceClient {
    * page's budget ({@link KEEPALIVE_BUDGET_BYTES}), counted here before the request leaves.
    */
   private async _send(absoluteUrl: string, serializedArgs: string, delivery: Delivery) {
-    const { contactTimeoutMs, headers } = delivery;
+    const { contactTimeoutMs, headers, clock } = delivery;
     const bodyBytes = ServiceClient.utf8ByteLength(serializedArgs);
     const provided = ServiceClient.requestInitProvider()?.({ servicePath: absoluteUrl, bodyBytes });
     const keepalive =
       provided?.keepalive === true && bodyBytes + ServiceClient.keepaliveBytesInFlight() <= KEEPALIVE_BUDGET_BYTES;
-    // A redeliverable delivery is bounded (first contact, then the body) on one signal; an
-    // undeclared method's request carries none — no bound of any kind, as it always was.
-    const watchdog = delivery.redeliverable ? new AbortController() : undefined;
+    // One signal for a delivery, whichever clock gives it up: a redeliverable delivery's own bounds
+    // (first contact, then the body), and the call's clock where the application set a limit. A
+    // delivery under neither carries none — no bound of any kind, as it always was.
+    const watchdog = delivery.redeliverable || clock ? new AbortController() : undefined;
     const init: RequestInit = {
       ...(watchdog ? { signal: watchdog.signal } : {}),
       ...(keepalive ? { keepalive: true } : {}),
@@ -498,14 +609,17 @@ export class ServiceClient {
         Accept: SERIALIZED_RETURN_MEDIA_TYPE,
       },
     };
+    // One stall mark too: whichever clock gives the request up sets it, and the mark decides the
+    // error's kind.
     let stalled = false;
-    const contactTimer =
-      watchdog && contactTimeoutMs !== undefined
-        ? setTimeout(() => {
-            stalled = true;
-            watchdog.abort();
-          }, contactTimeoutMs)
-        : undefined;
+    const abandon = () => {
+      stalled = true;
+      watchdog?.abort();
+    };
+    const contactTimer = watchdog && contactTimeoutMs !== undefined ? setTimeout(abandon, contactTimeoutMs) : undefined;
+    // This request is now the call's delivery on the wire: the call's clock, when it has one, gives
+    // it up through the same signal and the same mark, at whichever stage it runs out.
+    clock?.onWire(abandon);
     if (keepalive) {
       ServiceClient.addKeepaliveBytesInFlight(bodyBytes);
     }
@@ -513,8 +627,10 @@ export class ServiceClient {
     try {
       response = await fetch(new Request(absoluteUrl, init));
     } catch (error) {
+      // A stall names the bound that gave the request up: the call's limit when its clock ran out,
+      // the delivery's own first-contact bound otherwise.
       throw stalled
-        ? ServiceTransportError.stalled(absoluteUrl, contactTimeoutMs as number)
+        ? ServiceTransportError.stalled(absoluteUrl, clock?.ranOut ? clock.timeoutMs : (contactTimeoutMs as number))
         : ServiceTransportError.failed(absoluteUrl, error);
     } finally {
       if (contactTimer) {
@@ -526,13 +642,9 @@ export class ServiceClient {
     }
 
     // The headers are here: the server handled the call. For a redeliverable delivery the body's
-    // bound arms the same signal; an undeclared method reads its body as it always did.
-    const bodyTimer =
-      watchdog &&
-      setTimeout(() => {
-        stalled = true;
-        watchdog.abort();
-      }, RESPONSE_BODY_TIMEOUT_MS);
+    // bound arms the same signal; an undeclared method's body is held to no clock of its own (only
+    // to the call's, when it has one).
+    const bodyTimer = delivery.redeliverable ? setTimeout(abandon, RESPONSE_BODY_TIMEOUT_MS) : undefined;
     try {
       if (response.status != 200) {
         const verdict = await this.readVerdict(response, absoluteUrl);
@@ -541,7 +653,7 @@ export class ServiceClient {
         }
         throw new Error(verdict.message);
       }
-      return await this.readAnswer(response, absoluteUrl, delivery.redeliverable, () => stalled);
+      return await this.readAnswer(response, absoluteUrl, delivery.redeliverable, () => stalled, clock);
     } finally {
       if (bodyTimer) {
         clearTimeout(bodyTimer);
@@ -556,14 +668,17 @@ export class ServiceClient {
    * or its `{ error }`. For a redeliverable delivery a body the bound abandoned, or that the
    * connection died under (the transport's TypeError), is a lost answer — typed, carrying the
    * server's request id when the headers named one, so the method may redeliver it; an undeclared
-   * method's body read fails as it always did. A body that arrived but is not what the type says
-   * stays the parse error it always was: the server answered.
+   * method's body read fails as it always did. A body the call's own clock gave up — the limit the
+   * application set, run out with the body still arriving — is a lost answer for EVERY delivery, an
+   * undeclared one too: typed, in words of its own, and never redelivered. A body that arrived but
+   * is not what the type says stays the parse error it always was: the server answered.
    */
   private async readAnswer(
     response: Response,
     absoluteUrl: string,
     redeliverable: boolean,
-    bodyStalled: () => boolean
+    bodyStalled: () => boolean,
+    clock: CallClock | undefined
   ): Promise<string | undefined> {
     const contentType = response.headers.get('content-type') ?? '';
     const serializedForm = contentType.includes(SERIALIZED_RETURN_MEDIA_TYPE);
@@ -571,6 +686,13 @@ export class ServiceClient {
     try {
       body = serializedForm ? await response.text() : await response.json();
     } catch (error) {
+      if (clock?.ranOut) {
+        throw ServiceTransportError.answerLost(absoluteUrl, {
+          stalled: true,
+          callTimeoutMs: clock.timeoutMs,
+          requestId: ServiceClient.requestIdOf(response),
+        });
+      }
       if (!redeliverable) {
         throw error;
       }
@@ -666,6 +788,16 @@ export class ServiceClient {
     return Math.floor(ServiceClient.random() * ceiling);
   }
 
+  /**
+   * Whether a series sends nothing more: `afterMs` from now it would be past its own total bound
+   * ({@link REDELIVERY_TOTAL_BOUND_MS}, counted from `startedAt`, when its first delivery left), or
+   * the call's clock, when it has one, has run out ({@link ServiceClient.setCallTimeoutMs}). Read
+   * before a redelivery's pause, with the pause counted, and again after it.
+   */
+  private static seriesIsOver(startedAt: number, afterMs: number, clock: CallClock | undefined): boolean {
+    return Date.now() + afterMs - startedAt >= REDELIVERY_TOTAL_BOUND_MS || clock?.ranOut === true;
+  }
+
   private static pause(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -690,6 +822,11 @@ export class ServiceClient {
   private static keepaliveBytesInFlight(): number {
     const held = getGlobal()[KEEPALIVE_IN_FLIGHT_GLOBAL_KEY];
     return typeof held === 'number' ? held : 0;
+  }
+
+  /** The limit every call ends at, off the page's one slot ({@link ServiceClient.setCallTimeoutMs}); undefined when the application set none. */
+  private static callTimeoutMs(): number | undefined {
+    return getGlobal()[CALL_TIMEOUT_GLOBAL_KEY];
   }
 
   /** Whether the page's storage holds the switch for a call's bodies: off where there is no storage, or it cannot be read. */
@@ -729,5 +866,46 @@ export class ServiceClient {
       }
     }
     return bytes;
+  }
+}
+
+/**
+ * One call's clock under the limit its application set ({@link ServiceClient.setCallTimeoutMs}). It
+ * starts when it is made — as the call's first delivery is about to leave — and the call stops it
+ * when it settles. When it runs out the call has reached its limit: the delivery on the wire, if
+ * the call has one there, is given up through that delivery's own signal and stall mark, and both
+ * delivery loops read {@link CallClock.ranOut} before another delivery leaves, so nothing more of
+ * the call is sent.
+ */
+class CallClock {
+  /** Whether the clock ran out: the call reached its limit. Never set back. */
+  ranOut = false;
+
+  private readonly timer: ReturnType<typeof setTimeout>;
+
+  /** Gives up the call's latest delivery; undefined until the first one leaves. */
+  private abandonDelivery: (() => void) | undefined;
+
+  /** @param timeoutMs the application's limit for a call, in milliseconds — kept for the error's message */
+  constructor(readonly timeoutMs: number) {
+    this.timer = setTimeout(() => {
+      this.ranOut = true;
+      this.abandonDelivery?.();
+    }, timeoutMs);
+  }
+
+  /**
+   * A delivery of the call is on the wire: `abandon` gives it up if the clock runs out before it
+   * settles. Each delivery takes the place of the one before it, and the last is never taken down:
+   * a call has one delivery on the wire at a time, and giving up one that has already settled does
+   * nothing (between two deliveries the clock only marks the call as ended).
+   */
+  onWire(abandon: () => void): void {
+    this.abandonDelivery = abandon;
+  }
+
+  /** The call settled: the clock is stopped, so no timer outlives the call. */
+  stop(): void {
+    clearTimeout(this.timer);
   }
 }

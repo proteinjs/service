@@ -165,6 +165,38 @@ describe('a method not declared a read', () => {
     }
   });
 
+  it('under a limit the application set for every call, a call whose transport never answers ends at the limit: its request given up, the typed error — not reached, stalled, one attempt — and no timer left', async () => {
+    const limitMs = 2 * READ_CONTACT_TIMEOUT_MS;
+    jest.useFakeTimers();
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = neverAnswers() as any;
+      const outcome = track(createClient().send('a'));
+      await jest.advanceTimersByTimeAsync(limitMs - 1);
+      expect(outcome.state).toBe('pending');
+      expect(sentRequests()).toHaveLength(1);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(outcome.state).toBe('rejected');
+      expect(sentRequests()[0].init.signal.aborted).toBe(true);
+      expect(ServiceTransportError.is(outcome.error)).toBe(true);
+      expect(outcome.error).toMatchObject({
+        reachedServer: false,
+        answered: false,
+        stalled: true,
+        attempts: 1,
+        servicePath: SERVICE_PATH,
+      });
+      // The error names the bound that gave the request up: the limit's own milliseconds.
+      expect(outcome.error.message).toContain(String(limitMs));
+      expect(sentRequests()).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+      jest.useRealTimers();
+    }
+  });
+
   it('a per-method count keeps its earlier contract: the delivery is retried after any failure, a verdict included', async () => {
     jest.useFakeTimers();
     try {
@@ -175,6 +207,50 @@ describe('a method not declared a read', () => {
       expect(outcome.error.message).toBe('the server declined');
       expect(sentRequests()).toHaveLength(3);
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('under a limit, a per-method count whose delivery never answers ends at the limit with the typed error, and no delivery leaves after it — not once the count’s own second has passed', async () => {
+    const limitMs = READ_CONTACT_TIMEOUT_MS;
+    jest.useFakeTimers();
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = neverAnswers() as any;
+      const outcome = track(createClient(2).send('a'));
+      await jest.advanceTimersByTimeAsync(limitMs);
+      expect(outcome.state).toBe('rejected');
+      expect(ServiceTransportError.is(outcome.error)).toBe(true);
+      expect(outcome.error).toMatchObject({ reachedServer: false, stalled: true });
+      expect(sentRequests()).toHaveLength(1);
+
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(sentRequests()).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+      jest.useRealTimers();
+    }
+  });
+
+  it('under a limit, a per-method count answered with the server’s error, whose clock runs out in the wait between two deliveries: the server’s own error — not the typed one — and no delivery leaves after it', async () => {
+    jest.useFakeTimers();
+    try {
+      // The limit falls inside the count's one-second wait after the first answer.
+      ServiceClient.setCallTimeoutMs(500);
+      global.fetch = jest.fn(async () => verdictResponse()) as any;
+      const outcome = track(createClient(2).send('a'));
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(outcome.state).toBe('rejected');
+      expect(outcome.error.message).toBe('the server declined');
+      expect(ServiceTransportError.is(outcome.error)).toBe(false);
+      expect(sentRequests()).toHaveLength(1);
+
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(sentRequests()).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
       jest.useRealTimers();
     }
   });

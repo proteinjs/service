@@ -236,3 +236,48 @@ describe('ServiceClient request-init provider (keepalive)', () => {
     expect(sentInits()[0].keepalive).toBe(true);
   });
 });
+
+describe('ServiceClient call limit (the application’s limit for every call)', () => {
+  afterEach(() => {
+    ServiceClient.setCallTimeoutMs(undefined);
+    jest.useRealTimers();
+  });
+
+  it('the slot is one per page: a limit set through one module copy ends a call made through another', async () => {
+    jest.useFakeTimers();
+    // A transport that never answers: it settles only when the request is given up (its signal aborts).
+    global.fetch = jest.fn(
+      (request: any) =>
+        new Promise((unused, reject) => {
+          request.init.signal?.addEventListener('abort', () =>
+            reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))
+          );
+        })
+    ) as any;
+    const limitMs = 5_000;
+    ServiceClient.setCallTimeoutMs(limitMs);
+    let OtherCopy: typeof ServiceClient | undefined;
+    jest.isolateModules(() => {
+      // A second live copy of the module (a nested install) — same page, same slot.
+      OtherCopy = require('../src/ServiceClient').ServiceClient;
+    });
+    expect(OtherCopy).toBeDefined();
+    expect(OtherCopy).not.toBe(ServiceClient);
+    const method = new Method('doThing', undefined, true, false, false, false, 'public', []);
+    let state = 'pending';
+    let error: unknown;
+    new OtherCopy!('/service/@test/test/TestService/doThing', method).send('a').then(
+      () => {
+        state = 'resolved';
+      },
+      (caught: unknown) => {
+        state = 'rejected';
+        error = caught;
+      }
+    );
+    await jest.advanceTimersByTimeAsync(limitMs);
+    expect(state).toBe('rejected');
+    expect(ServiceTransportError.is(error)).toBe(true);
+    expect(error).toMatchObject({ reachedServer: false, stalled: true });
+  });
+});

@@ -15,6 +15,8 @@ import { ServiceTransportError } from '../src/ServiceTransportError';
  * body stage — the server answered (its headers prove it handled the call), the answer never
  * arrived — typed `reachedServer: true, answered: false`. A redeliverable method redelivers it
  * (a read is pure; a keyed write replays under its key); an undeclared method surfaces it once.
+ * Under a limit the application set for every call, the call's own clock gives a body up too — an
+ * undeclared method's as well — and that end is typed the same way.
  */
 
 type ClientInternals = { random: () => number };
@@ -152,6 +154,36 @@ describe('the body bound', () => {
     expect(sentRequests()).toHaveLength(1);
     expect(sentRequests()[0].init.signal).toBeUndefined();
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('under a limit the application set for every call, an undeclared method whose headers arrive and whose body never finishes ends at the limit — not at the body bound — with the typed error: reached the server, not answered, stalled', async () => {
+    // Twice the body bound: an undeclared method's body is held to the call's limit and to nothing else.
+    const limitMs = 2 * RESPONSE_BODY_TIMEOUT_MS;
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = jest.fn(headersThenHangingBody) as any;
+      const outcome = track(createClient().send('a'));
+      await jest.advanceTimersByTimeAsync(limitMs - 1);
+      expect(outcome.state).toBe('pending');
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(outcome.state).toBe('rejected');
+      expect(sentRequests()[0].init.signal.aborted).toBe(true);
+      expect(ServiceTransportError.is(outcome.error)).toBe(true);
+      expect(outcome.error).toMatchObject({
+        reachedServer: true,
+        answered: false,
+        stalled: true,
+        attempts: 1,
+        servicePath: SERVICE_PATH,
+      });
+      // The error names the bound that gave the body up: the limit's own milliseconds.
+      expect(outcome.error.message).toContain(String(limitMs));
+      expect(sentRequests()).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+    }
   });
 
   it('a declared read whose body dies under it: redelivered at once as a fresh request', async () => {
