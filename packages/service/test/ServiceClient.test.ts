@@ -1,6 +1,6 @@
 import { Method } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
-import { KEEPALIVE_BUDGET_BYTES, ServiceClient } from '../src/ServiceClient';
+import { KEEPALIVE_BUDGET_BYTES, MAX_CALL_TIMEOUT_MS, ServiceClient } from '../src/ServiceClient';
 import { ServiceTransportError } from '../src/ServiceTransportError';
 
 // Node's Request rejects the relative service paths a browser resolves against the page origin
@@ -279,5 +279,26 @@ describe('ServiceClient call limit (the application’s limit for every call)', 
     expect(state).toBe('rejected');
     expect(ServiceTransportError.is(error)).toBe(true);
     expect(error).toMatchObject({ reachedServer: false, stalled: true });
+  });
+
+  it('the setter refuses a number that is not positive, not finite or above the largest delay a timer holds, and undefined clears the limit', async () => {
+    stubFetch({ status: 200, statusText: 'OK', body: { serializedReturn: Serializer.serialize('ok') } });
+    const sentInits = (): any[] => (global.fetch as jest.Mock).mock.calls.map(([request]) => request.init);
+
+    for (const refused of [0, -1, NaN, Infinity, MAX_CALL_TIMEOUT_MS + 1]) {
+      expect(() => ServiceClient.setCallTimeoutMs(refused)).toThrow();
+    }
+    // A refused number set nothing: a call is under no limit, so its request carries no signal.
+    await createClient().send('a');
+    expect(sentInits()[0].signal).toBeUndefined();
+
+    // The largest delay itself is a limit: a call under it is clocked, so its request carries a signal.
+    ServiceClient.setCallTimeoutMs(MAX_CALL_TIMEOUT_MS);
+    await createClient().send('a');
+    expect(sentInits()[1].signal).toBeDefined();
+
+    ServiceClient.setCallTimeoutMs(undefined);
+    await createClient().send('a');
+    expect(sentInits()[2].signal).toBeUndefined();
   });
 });

@@ -190,11 +190,12 @@ export const DECLARED_READ_HEADER = 'Service-Declared-Read';
 export const CALL_TIMEOUT_HEADER = 'Service-Call-Timeout-Ms';
 
 /**
- * The largest limit the server takes from {@link CALL_TIMEOUT_HEADER}: the largest delay a platform
- * timer holds, about 24.8 days. A browser keeps a timer's delay as a signed 32-bit integer, so a
- * larger delay overflows and its timer fires at once or at a wrong time, and Node sets a larger
- * delay to 1 ms (MDN, `setTimeout`, "Maximum delay value"; the Node.js documentation, Timers,
- * `setTimeout`).
+ * The largest limit a call can be clocked at: the largest delay a platform timer holds, about 24.8
+ * days. A browser keeps a timer's delay as a signed 32-bit integer, so a larger delay overflows and
+ * its timer fires at once or at a wrong time, and Node sets a larger delay to 1 ms (MDN,
+ * `setTimeout`, "Maximum delay value"; the Node.js documentation, Timers, `setTimeout`). So the
+ * setter refuses a larger limit ({@link ServiceClient.setCallTimeoutMs}), and the server takes none
+ * from {@link CALL_TIMEOUT_HEADER}.
  */
 export const MAX_CALL_TIMEOUT_MS = 2_147_483_647;
 
@@ -365,16 +366,18 @@ export class ServiceClient {
    *
    * `undefined` clears the limit. With none set — the default — no call is clocked and every
    * delivery is made exactly as its method declared. Anything but a positive, finite number of
-   * milliseconds is refused. The limit is read as each call starts: setting or clearing it does not
-   * touch a call already under way.
+   * milliseconds that a timer can keep is refused: a limit above {@link MAX_CALL_TIMEOUT_MS} would
+   * not be kept — its timer would fire at once, or at a wrong time, and end every call with it. The
+   * limit is read as each call starts: setting or clearing it does not touch a call already under
+   * way.
    *
    * ONE slot by design, on the global object: one owner of the limit per page, read by every copy
    * of this module in it.
    */
   static setCallTimeoutMs(timeoutMs: number | undefined): void {
-    if (timeoutMs !== undefined && !(typeof timeoutMs === 'number' && isFinite(timeoutMs) && timeoutMs > 0)) {
+    if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= MAX_CALL_TIMEOUT_MS)) {
       throw new Error(
-        `ServiceClient.setCallTimeoutMs: a call's limit is a positive, finite number of milliseconds, or undefined for no limit — got ${String(timeoutMs)}`
+        `ServiceClient.setCallTimeoutMs: a call's limit is a positive, finite number of milliseconds no larger than a timer can keep (${MAX_CALL_TIMEOUT_MS}), or undefined for no limit — got ${String(timeoutMs)}`
       );
     }
     getGlobal()[CALL_TIMEOUT_GLOBAL_KEY] = timeoutMs;
