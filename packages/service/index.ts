@@ -28,10 +28,11 @@ export {
 // arrived). The declaration per method at the factory (`'read'` | `{ idempotent: true }` |
 // `{ redeliver: true }`), the
 // first-contact bound and the redelivery series' numbers are exported beside it, for consumers that
-// bound their own loading states on the same clock; the idempotency key's header name for a server
-// or a proxy that reads it.
+// bound their own loading states on the same clock; the idempotency key's header name, and the name
+// of the header a clocked call tells the server its limit in, for a server or a proxy that reads them.
 export { ServiceTransportError } from './src/ServiceTransportError';
 export {
+  CALL_TIMEOUT_HEADER,
   DECLARED_READ_HEADER,
   IDEMPOTENCY_KEY_HEADER,
   KEEPALIVE_BUDGET_BYTES,
@@ -60,3 +61,6 @@ export { ServiceExecutionOptions } from './src/ServiceExecutor';
 // The environment flag a multi-process deployment sets (`SERVICE_MULTI_PROCESS=true`): under it the executor
 // refuses a keyed call (501) until a shared ledger is registered — the in-process one cannot see another process.
 export { MULTI_PROCESS_ENV } from './src/ServiceExecutor';
+// The words of the WARN entry a clocked run writes when it is still going at half its caller's limit, for a
+// host that matches its own log on them.
+export { CALL_TIMEOUT_MARK_MESSAGE } from './src/ServiceExecutor';

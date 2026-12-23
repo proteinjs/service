@@ -181,6 +181,24 @@ export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 export const DECLARED_READ_HEADER = 'Service-Declared-Read';
 
 /**
+ * The request header a delivery of a call under the application's limit carries
+ * ({@link ServiceClient.setCallTimeoutMs}): its value is the limit's milliseconds, as text. A call
+ * under no limit carries none, and neither does a call of a method that declared that it runs long:
+ * neither is clocked. The server reads it to say, in its own log, when a clocked run is still going
+ * at half its caller's limit (see the executor's `CALL_TIMEOUT_MARK_MESSAGE`).
+ */
+export const CALL_TIMEOUT_HEADER = 'Service-Call-Timeout-Ms';
+
+/**
+ * The largest limit the server takes from {@link CALL_TIMEOUT_HEADER}: the largest delay a platform
+ * timer holds, about 24.8 days. A browser keeps a timer's delay as a signed 32-bit integer, so a
+ * larger delay overflows and its timer fires at once or at a wrong time, and Node sets a larger
+ * delay to 1 ms (MDN, `setTimeout`, "Maximum delay value"; the Node.js documentation, Timers,
+ * `setTimeout`).
+ */
+export const MAX_CALL_TIMEOUT_MS = 2_147_483_647;
+
+/**
  * The media type of a service answer written as the serialized return itself — the serializer's
  * text as the whole response body. The client names it in every request's `Accept`, and a server
  * that knows the form answers in it; a server built before the form answers as it always did, an
@@ -247,7 +265,7 @@ type Delivery = {
   headers?: { [headerName: string]: string };
   /** Whether the method is declared `'read'`: the delivery carries {@link DECLARED_READ_HEADER}. */
   declaredRead?: boolean;
-  /** The call's clock, when the call is under the application's limit (see {@link CallClock}): the delivery is given up when it runs out. */
+  /** The call's clock, when the call is under the application's limit (see {@link CallClock}): the delivery is given up when it runs out, and carries the limit in {@link CALL_TIMEOUT_HEADER}. */
   clock?: CallClock;
 };
 
@@ -340,7 +358,10 @@ export class ServiceClient {
    *
    * A method that honestly runs long (a large body to send or to read, long work on the server
    * before it answers) declares so at the service factory (see `ServiceLongRunningConfig`), and its
-   * calls get no clock.
+   * calls get no clock. Every delivery of a clocked call tells the server the limit in one request
+   * header ({@link CALL_TIMEOUT_HEADER}), and the server says in its own log when such a call's run
+   * is still going at half of it (see the executor's `CALL_TIMEOUT_MARK_MESSAGE`) — which is how a
+   * method whose run is long, and that did not declare it, is heard of.
    *
    * `undefined` clears the limit. With none set — the default — no call is clocked and every
    * delivery is made exactly as its method declared. Anything but a positive, finite number of
@@ -569,14 +590,16 @@ export class ServiceClient {
    * arrived the body's own bound ({@link RESPONSE_BODY_TIMEOUT_MS}) takes over the same signal. A
    * delivery of a call under the application's limit ({@link ServiceClient.setCallTimeoutMs}) rides
    * a signal too, whatever its method declared: the call's clock gives the request up through that
-   * one signal, and through the same stall mark, at whichever stage it runs out. A
+   * one signal, and through the same stall mark, at whichever stage it runs out. Such a delivery
+   * also tells the server the limit, in one request header ({@link CALL_TIMEOUT_HEADER}). A
    * request whose answer was not read — the transport rejected it, a clock gave it up, or the
    * connection died under the body — throws a {@link ServiceTransportError} (`reachedServer` false
    * before the headers, true after); a response read in full, of any status, is the server's
    * answer and is read as before. An undeclared method's request, in a call under no limit, carries
-   * no signal and no bound, and reads its body as it always did; only the transport's own rejection
-   * — and, under a limit, the limit's own end — is typed for it. A clock that runs out while a
-   * response of another status than 200 is being read leaves that status's own error.
+   * no signal, no bound and no such header, and reads its body as it always did; only the
+   * transport's own rejection — and, under a limit, the limit's own end — is typed for it. A clock
+   * that runs out while a response of another status than 200 is being read leaves that status's
+   * own error.
    * A 502 / 503 / 504 with no server answer in its body is a proxy's, not the server's: a transport
    * failure for a redeliverable delivery ({@link ServiceTransportError.unserved}), a verdict for any
    * other. The delivery's `headers` are the call's own (an idempotency key), set after the ambient
@@ -605,6 +628,7 @@ export class ServiceClient {
         ...(ServiceClient.defaultHeadersProvider ? ServiceClient.defaultHeadersProvider() : {}),
         ...(headers ?? {}),
         ...(delivery.declaredRead ? { [DECLARED_READ_HEADER]: 'true' } : {}),
+        ...(clock ? { [CALL_TIMEOUT_HEADER]: String(clock.timeoutMs) } : {}),
         'Content-Type': 'application/json',
         Accept: SERIALIZED_RETURN_MEDIA_TYPE,
       },

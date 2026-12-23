@@ -4,8 +4,10 @@ import { Interface, SourceRepository } from '@proteinjs/reflection';
 import { ServiceError, ServiceExecutor } from './ServiceExecutor';
 import { ServiceRefusal } from './ServiceRefusal';
 import {
+  CALL_TIMEOUT_HEADER,
   DECLARED_READ_HEADER,
   IDEMPOTENCY_KEY_HEADER,
+  MAX_CALL_TIMEOUT_MS,
   REQUEST_ID_HEADER,
   SERIALIZED_RETURN_MEDIA_TYPE,
 } from './ServiceClient';
@@ -71,6 +73,7 @@ export class ServiceRouter implements Route {
       const serializedReturn: string | undefined = await serviceExecutor.execute(request.body, {
         idempotencyKey: ServiceRouter.idempotencyKeyOf(request),
         declaredRead: ServiceRouter.declaredRead(request),
+        callTimeoutMs: ServiceRouter.callTimeoutMsOf(request),
         requestId: ServiceRouter.requestIdOf(response),
       });
       if (ServiceRouter.acceptsSerializedReturn(request)) {
@@ -106,6 +109,18 @@ export class ServiceRouter implements Route {
   /** Whether the client declared the delivery a read (see the client's `DECLARED_READ_HEADER`). */
   private static declaredRead(request: any): boolean {
     return request.headers?.[DECLARED_READ_HEADER.toLowerCase()] === 'true';
+  }
+
+  /**
+   * The limit the caller clocked its call at, when the request names one (see the client's
+   * `CALL_TIMEOUT_HEADER`). A header is whatever a request carries, so a limit is handed only when
+   * its value is a positive number of milliseconds that a timer can hold (no more than
+   * `MAX_CALL_TIMEOUT_MS`): the executor arms a timer from it. Anything else — no header, text that
+   * is no number, zero, a negative, a larger number — is no limit.
+   */
+  private static callTimeoutMsOf(request: any): number | undefined {
+    const timeoutMs = Number(request.headers?.[CALL_TIMEOUT_HEADER.toLowerCase()]);
+    return timeoutMs > 0 && timeoutMs <= MAX_CALL_TIMEOUT_MS ? timeoutMs : undefined;
   }
 
   /**

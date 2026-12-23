@@ -21,6 +21,13 @@ export type ServiceExecutionOptions = {
    */
   declaredRead?: boolean;
   /**
+   * The limit the caller clocked the call at, in milliseconds (see the client's
+   * `CALL_TIMEOUT_HEADER`): a run still going at half of it says so once in the log (see
+   * {@link CALL_TIMEOUT_MARK_MESSAGE}). Absent for a call that is not clocked — its application set
+   * no limit, or its method declared that it runs long — and then nothing is timed.
+   */
+  callTimeoutMs?: number;
+  /**
    * The request's id as the server minted it and echoed it on the response (`X-Request-Id`), so the
    * executor's lines carry the id every other line of the request carries — the load balancer's
    * line, the server's Started/Finished pair and the method's own lines join on it. A host that
@@ -38,6 +45,14 @@ export type ServiceExecutionOptions = {
  * be the only one, and the in-process ledger serves.
  */
 export const MULTI_PROCESS_ENV = 'SERVICE_MULTI_PROCESS';
+
+/**
+ * The words of the one entry a clocked run writes when it is still going at half its caller's limit
+ * (see {@link ServiceExecutionOptions.callTimeoutMs}). Exported because a host matches its own log
+ * on them: a method that writes this entry may run long enough for its caller to give the call up
+ * at the limit, so it should declare at its factory that it runs long, or answer sooner.
+ */
+export const CALL_TIMEOUT_MARK_MESSAGE = 'May not fit the call timeout';
 
 /**
  * An error whose message is safe to send to the client verbatim. ServiceRouter puts it in the
@@ -60,6 +75,12 @@ export class ServiceError extends Error {
  * every entry, at every level: no shapes of them at info and no dump of them at debug.
  * A thrown `ServiceRefusal` (a refusal made on purpose) is a WARN entry with its status, never an
  * ERROR; every other thrown error is a failure, logged at ERROR.
+ * A run whose caller clocked the call ({@link ServiceExecutionOptions.callTimeoutMs}) and that is
+ * still going at half that limit writes ONE entry more ({@link CALL_TIMEOUT_MARK_MESSAGE}): a WARN,
+ * never an ERROR, with the method, the requestId, the limit and the run's time so far — no argument
+ * and no answer. It is written while the run is still going, so the run's whole time is in its
+ * standing entry (`Returning`, `Refused` or `Failed`) under the same requestId. A request that
+ * carried no limit writes none.
  *
  * The answer is serialized ONCE. The `Returning` line's byte count is read off the string the
  * serializer produced — never a second pass over the value — and the string itself is what the
@@ -87,6 +108,14 @@ export class ServiceExecutor {
 
   /** What a `Calling` entry says of the arguments of a method that keeps them out of the log. */
   private static readonly ARGS_NOT_LOGGED = 'kept out of the log';
+
+  /**
+   * The share of its caller's limit at which a clocked run that is still going says so
+   * ({@link CALL_TIMEOUT_MARK_MESSAGE}): one half. A method that will be cut at the limit is, before
+   * that, a method that sometimes takes half of it; and the other half is left for the wire — the
+   * caller's clock also runs over the request's way to the server and the answer's way back.
+   */
+  private static readonly CALL_TIMEOUT_MARK_SHARE = 0.5;
 
   private logger: Logger;
   public deserializedArgs: any;
@@ -123,8 +152,12 @@ export class ServiceExecutor {
    * A request the client declared a read joins a run of the same read already in flight for the
    * same caller, when there is one (see `InProcessReadCoalescer`), and runs the method otherwise.
    * Every other request runs the method.
+   *
+   * Whichever way the method is reached, it is run by the one closure made here, which hands the
+   * run the request's options — its id and the limit its caller clocked the call at.
    */
   async execute(requestBody: any, options: ServiceExecutionOptions = {}): Promise<any> {
+    const run = () => this.run(requestBody, options);
     const key = options.idempotencyKey;
     if (key !== undefined && key !== '') {
       if (ServiceExecutor.multiProcess && ServiceExecutor.idempotencyLedger instanceof InProcessIdempotencyLedger) {
@@ -142,26 +175,31 @@ export class ServiceExecutor {
         servicePath: `${this._interface.qualifiedName}.${this.method.name}`,
         key,
       };
-      return ServiceExecutor.idempotencyLedger.once(scope, () => this.run(requestBody, options.requestId));
+      return ServiceExecutor.idempotencyLedger.once(scope, run);
     }
     if (options.declaredRead === true) {
-      return this.joinOrRun(requestBody, options.requestId);
+      return this.joinOrRun(requestBody, options.requestId, run);
     }
-    return this.run(requestBody, options.requestId);
+    return run();
   }
 
   /**
    * A declared read: the run in flight for the same caller, method and arguments is joined — this
    * delivery logs its own `Calling` and `Returning` lines, marked `coalesced`, and settles exactly as
-   * the run it joined settles — or the method runs and is recorded in flight until it settles.
+   * the run it joined settles — or the method runs (`run`, the request's own closure from
+   * {@link execute}) and is recorded in flight until it settles.
    */
-  private async joinOrRun(requestBody: any, handedRequestId: string | undefined): Promise<any> {
+  private async joinOrRun(
+    requestBody: any,
+    handedRequestId: string | undefined,
+    run: () => Promise<any>
+  ): Promise<any> {
     const scope = {
       principal: ServiceExecutor.principal(),
       servicePath: `${this._interface.qualifiedName}.${this.method.name}`,
       body: typeof requestBody === 'string' ? requestBody : JSON.stringify(requestBody),
     };
-    const { settled, joined } = ServiceExecutor.readCoalescer.join(scope, () => this.run(requestBody, handedRequestId));
+    const { settled, joined } = ServiceExecutor.readCoalescer.join(scope, run);
     if (!joined) {
       return settled;
     }
@@ -196,10 +234,19 @@ export class ServiceExecutor {
     return serializedReturn;
   }
 
-  private async run(requestBody: any, handedRequestId: string | undefined): Promise<any> {
+  /**
+   * One run of the method, with the request's options: its id (for every entry of the run) and the
+   * limit its caller clocked the call at, when it carried one. A clocked run is timed by ONE timer,
+   * armed as the method is about to be called and cleared when the method settles, however it
+   * settles — an answer, a refusal, a failure. If the run is still going at the mark
+   * ({@link CALL_TIMEOUT_MARK_SHARE} of the limit) the timer writes the one entry of
+   * {@link logCallTimeoutMark}. A request that carried no limit arms nothing. A method that is not
+   * awaited leaves the `try` at once, so the run it leaves behind is never timed.
+   */
+  private async run(requestBody: any, options: ServiceExecutionOptions): Promise<any> {
     const method = this.service[this.method.name].bind(this.service);
     const deserializedArgs = Serializer.deserialize(requestBody);
-    const requestId = ServiceExecutor.requestId(handedRequestId);
+    const requestId = ServiceExecutor.requestId(options.requestId);
     const startTime = Date.now();
     // A method that keeps its arguments out of the log (Service.serviceMetadata.secretArgsMethod):
     // its entry says so in place of their shapes, and no debug entry dumps them.
@@ -222,6 +269,16 @@ export class ServiceExecutor {
       throw new ServiceError(`User not authorized to run service: ${this._interface.name}.${this.method.name}`);
     }
 
+    // A call its caller clocked: one timer at the mark, cleared in the `finally` below when the
+    // method settles. A request that carried no limit arms nothing.
+    const { callTimeoutMs } = options;
+    const markTimer =
+      callTimeoutMs === undefined
+        ? undefined
+        : setTimeout(
+            () => this.logCallTimeoutMark(requestId, callTimeoutMs, startTime),
+            callTimeoutMs * ServiceExecutor.CALL_TIMEOUT_MARK_SHARE
+          );
     let _return: any;
     try {
       if (this.doNotAwait()) {
@@ -261,6 +318,10 @@ export class ServiceExecutor {
       // Services throw plain-words errors deliberately; the message is the user-facing contract.
       // The stack stays server-side (logged above).
       throw new ServiceError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (markTimer) {
+        clearTimeout(markTimer);
+      }
     }
 
     if (isVoidReturnType(this.method)) {
@@ -336,6 +397,23 @@ export class ServiceExecutor {
         functionName: this.serviceMethodName,
         requestId,
         status: refusal.status,
+        durationMs: Date.now() - startTime,
+      },
+    });
+  }
+
+  /**
+   * The one entry of a clocked run that is still going at the mark: WARN — the run has not failed —
+   * with the operation's name, the limit its caller clocked the call at and the run's time so far,
+   * and never an argument or an answer.
+   */
+  private logCallTimeoutMark(requestId: string, callTimeoutMs: number, startTime: number): void {
+    this.logger.warn({
+      message: CALL_TIMEOUT_MARK_MESSAGE,
+      obj: {
+        functionName: this.serviceMethodName,
+        requestId,
+        callTimeoutMs,
         durationMs: Date.now() - startTime,
       },
     });

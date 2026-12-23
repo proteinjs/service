@@ -2,11 +2,13 @@ import { Interface, Method, TypeAliasDeclaration } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import { Logger, Log, DefaultLogWriter } from '@proteinjs/logger';
 import { Service } from '../src/Service';
-import { ServiceExecutor } from '../src/ServiceExecutor';
+import { CALL_TIMEOUT_MARK_MESSAGE, ServiceExecutor } from '../src/ServiceExecutor';
 import { ServiceRouter } from '../src/ServiceRouter';
 import {
+  CALL_TIMEOUT_HEADER,
   DECLARED_READ_HEADER,
   IDEMPOTENCY_KEY_HEADER,
+  MAX_CALL_TIMEOUT_MS,
   SERIALIZED_RETURN_MEDIA_TYPE,
   ServiceClient,
   ServiceMethodRetry,
@@ -18,7 +20,9 @@ import {
  * serialized text as the whole body under that type; a client that does not receives the envelope
  * (`{ serializedReturn }`) under application/json. The client reads both. The server's request id
  * (the response header the server set) is handed to the executor so its lines carry it; a host
- * that set none leaves the executor to mint its own.
+ * that set none leaves the executor to mint its own. A call under the limit its application set
+ * names that limit in one request header, and the router hands it to the run: a run still going at
+ * half of it leaves one warn entry.
  */
 
 type RouterInternals = { serviceExecutorMap: { [path: string]: ServiceExecutor } };
@@ -133,6 +137,56 @@ describe("the router: the server's request id", () => {
   });
 });
 
+describe('the router: the limit a caller clocked its call at', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  /**
+   * One request whose call-timeout header holds `value`, to a method that waits: `waitMs` pass, the
+   * method is released and answers, and the entries that say the run was still going at half its
+   * caller's limit are handed back.
+   */
+  const marksWhileWaiting = async (value: string, waitMs: number, requestId?: string): Promise<Log[]> => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { router, entries } = createRouter({
+      serviceMetadata: { auth: { public: true } },
+      doThing: async (arg: string) => {
+        await held;
+        return { got: arg };
+      },
+    } as unknown as Service);
+    const answered = request(
+      router,
+      { accept: SERIALIZED_RETURN_MEDIA_TYPE, [CALL_TIMEOUT_HEADER.toLowerCase()]: value },
+      requestId
+    );
+    await jest.advanceTimersByTimeAsync(waitMs);
+    const marks = entries.filter((entry) => entry.message === CALL_TIMEOUT_MARK_MESSAGE);
+    release();
+    await answered;
+    return marks;
+  };
+
+  it('a request that names a limit, its method still waiting at half of it, leaves one warn entry with the request’s id and the limit; a value that is no number a timer can hold leaves none, however long the method waits', async () => {
+    const limitMs = 60_000;
+    const marks = await marksWhileWaiting(String(limitMs), limitMs / 2, 'req-0123456789abcdef');
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({
+      logLevel: 'warn',
+      obj: { requestId: 'req-0123456789abcdef', callTimeoutMs: limitMs },
+    });
+
+    // Text that is no number, zero, a negative, and a number past the largest delay a timer holds.
+    for (const value of ['soon', '0', String(-limitMs), String(MAX_CALL_TIMEOUT_MS + 1)]) {
+      expect(await marksWhileWaiting(value, MAX_CALL_TIMEOUT_MS)).toEqual([]);
+    }
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
 describe('the client: what it sends and what it reads', () => {
   beforeAll(() => {
     global.Request = class {
@@ -176,6 +230,34 @@ describe('the client: what it sends and what it reads', () => {
     await createClient({ idempotent: true }).send('a');
     expect(sentInit().headers[DECLARED_READ_HEADER]).toBeUndefined();
     expect(typeof sentInit().headers[IDEMPOTENCY_KEY_HEADER]).toBe('string');
+  });
+
+  it('under a limit the application set for every call, a call’s request names that limit in the call-timeout header, as text', async () => {
+    const limitMs = 60_000;
+    try {
+      ServiceClient.setCallTimeoutMs(limitMs);
+      global.fetch = jest.fn(answer(SERIALIZED_RETURN_MEDIA_TYPE, Serializer.serialize('ok'))) as any;
+      await createClient().send('a');
+      expect(sentInit().headers[CALL_TIMEOUT_HEADER]).toBe(String(limitMs));
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+    }
+  });
+
+  it('a call that is not clocked names no limit: with no limit set, and under a limit for a method that declared that it runs long', async () => {
+    global.fetch = jest.fn(answer(SERIALIZED_RETURN_MEDIA_TYPE, Serializer.serialize('ok'))) as any;
+    await createClient().send('a');
+    expect(sentInit().headers[CALL_TIMEOUT_HEADER]).toBeUndefined();
+
+    try {
+      ServiceClient.setCallTimeoutMs(60_000);
+      global.fetch = jest.fn(answer(SERIALIZED_RETURN_MEDIA_TYPE, Serializer.serialize('ok'))) as any;
+      const method = new Method('doThing', undefined, true, false, false, false, 'public', []);
+      await new ServiceClient(SERVICE_PATH, method, undefined, undefined, true).send('a');
+      expect(sentInit().headers[CALL_TIMEOUT_HEADER]).toBeUndefined();
+    } finally {
+      ServiceClient.setCallTimeoutMs(undefined);
+    }
   });
 
   it('the serialized form: the body is the value', async () => {

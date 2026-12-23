@@ -16,13 +16,17 @@
  *     for arguments a person typed as a secret): then no entry at any level carries them — not
  *     their contents at debug, and not their kinds or sizes at info. The envelope stays, and the
  *     answer is logged as any answer is.
+ *  5. A run whose caller clocked the call says ONE warn entry when it is still going at half the
+ *     caller's limit: the envelope and the limit, no payload. A run that settled before that mark,
+ *     a request that carried no limit, and the run a method that is not awaited leaves behind say
+ *     none.
  */
 
 import { Interface, Method, TypeAliasDeclaration } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import { Logger, Log, DefaultLogWriter } from '@proteinjs/logger';
 import { Service } from '../src/Service';
-import { ServiceExecutor } from '../src/ServiceExecutor';
+import { CALL_TIMEOUT_MARK_MESSAGE, ServiceExecutor } from '../src/ServiceExecutor';
 
 type ExecutorInternals = {
   logger: Logger;
@@ -245,5 +249,100 @@ describe('a method that keeps its arguments out of the log', () => {
       expect.stringMatching(/^Object\(2 keys\)$/),
     ]);
     expect(textAtLevel(entries, 'debug')).toContain(SECRET_ARG);
+  });
+});
+
+describe('a run whose caller clocked the call, still going at half the caller’s limit', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const LIMIT_MS = 60_000;
+  const marks = (entries: Log[]) => entries.filter((entry) => entry.message === CALL_TIMEOUT_MARK_MESSAGE);
+
+  /** A service whose method waits until the case releases it; `metadata` joins its serviceMetadata. */
+  const waiting = (metadata: { doNotAwait?: boolean } = {}) => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = {
+      serviceMetadata: { auth: { public: true }, ...metadata },
+      doThing: async () => {
+        await held;
+        return 'done';
+      },
+    } as unknown as Service;
+    return { service, release: () => release() };
+  };
+
+  it('says so once: a warn entry with the method, the run’s own request id, the limit and the time so far — none before the mark, never a second, and no timer left when the run settles', async () => {
+    const { service, release } = waiting();
+    const { executor, entries } = createExecutor(service, 'doThing');
+    const settled = executor.execute(Serializer.serialize([]), { callTimeoutMs: LIMIT_MS });
+    await jest.advanceTimersByTimeAsync(LIMIT_MS / 2 - 1);
+    expect(marks(entries)).toEqual([]);
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(marks(entries)).toHaveLength(1);
+    const [mark] = marks(entries);
+    const requestId = entries.find((entry) => entry.message === 'Calling')?.obj?.requestId;
+    expect(typeof requestId).toBe('string');
+    expect(mark.logLevel).toBe('warn');
+    // The whole of what the entry holds: the envelope and the limit, no argument and no answer.
+    expect(mark.obj).toEqual({
+      functionName: 'TestService.doThing',
+      requestId,
+      callTimeoutMs: LIMIT_MS,
+      durationMs: LIMIT_MS / 2,
+    });
+
+    await jest.advanceTimersByTimeAsync(2 * LIMIT_MS);
+    expect(marks(entries)).toHaveLength(1);
+    release();
+    await settled;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('a run that settled before the mark, by an answer or by a failure, says nothing — not once time has passed the mark', async () => {
+    const answers = createExecutor(
+      { serviceMetadata: { auth: { public: true } }, doThing: async () => 'done' } as unknown as Service,
+      'doThing'
+    );
+    await answers.executor.execute(Serializer.serialize([]), { callTimeoutMs: LIMIT_MS });
+    const fails = createExecutor(
+      {
+        serviceMetadata: { auth: { public: true } },
+        doThing: async () => {
+          throw new Error('service failed');
+        },
+      } as unknown as Service,
+      'doThing'
+    );
+    await expect(fails.executor.execute(Serializer.serialize([]), { callTimeoutMs: LIMIT_MS })).rejects.toThrow(
+      'service failed'
+    );
+
+    await jest.advanceTimersByTimeAsync(LIMIT_MS);
+    expect(marks(answers.entries)).toEqual([]);
+    expect(marks(fails.entries)).toEqual([]);
+  });
+
+  it('a request that carried no limit says nothing however long its run', async () => {
+    const { service, release } = waiting();
+    const { executor, entries } = createExecutor(service, 'doThing');
+    const settled = executor.execute(Serializer.serialize([]));
+    await jest.advanceTimersByTimeAsync(10 * LIMIT_MS);
+    expect(marks(entries)).toEqual([]);
+    release();
+    await settled;
+  });
+
+  it('a method that is not awaited says nothing for the run it leaves behind, however long that run goes on', async () => {
+    const { service, release } = waiting({ doNotAwait: true });
+    const { executor, entries } = createExecutor(service, 'doThing');
+    await executor.execute(Serializer.serialize([]), { callTimeoutMs: LIMIT_MS });
+    await jest.advanceTimersByTimeAsync(10 * LIMIT_MS);
+    expect(marks(entries)).toEqual([]);
+    release();
   });
 });
