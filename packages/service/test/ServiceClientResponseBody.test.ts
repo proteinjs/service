@@ -162,13 +162,12 @@ describe('the body bound', () => {
     expect(outcome).toMatchObject({ state: 'resolved', value: 'ok' });
   });
 
-  it('an undeclared method whose body dies under it: the transport’s own TypeError, as before — once, not typed, not redelivered', async () => {
+  it('an undeclared method whose body dies under it: the transport’s lost answer, never a bare TypeError — once, not redelivered', async () => {
     global.fetch = jest.fn(headersThenDeadBody) as any;
     const outcome = track(createClient().send('a'));
     await jest.advanceTimersByTimeAsync(REDELIVERY_CAP_MS);
     expect(outcome.state).toBe('rejected');
-    expect(outcome.error).toBeInstanceOf(TypeError);
-    expect(ServiceTransportError.is(outcome.error)).toBe(false);
+    expect(ServiceTransportError.is(outcome.error)).toBe(true);
     expect(sentRequests()).toHaveLength(1);
   });
 
