@@ -2,6 +2,8 @@ import { Method } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import { KEEPALIVE_BUDGET_BYTES, ServiceClient } from '../src/ServiceClient';
 import { ServiceTransportError } from '../src/ServiceTransportError';
+import { ServiceRefusal } from '../src/ServiceRefusal';
+import { ServiceFault } from '../src/ServiceFault';
 
 // Node's Request rejects the relative service paths a browser resolves against the page origin
 beforeAll(() => {
@@ -61,6 +63,63 @@ describe('ServiceClient error parsing', () => {
     await expect(createClient().send()).rejects.toThrow(
       'Failed to process service request: /service/@test/test/TestService/doThing, error: Bad Gateway'
     );
+  });
+
+  it.each([403, 404, 409, 501])(
+    'a server built before the word: a body with no word under %s is a refusal of that status',
+    async (status) => {
+      stubFetch({ status, statusText: 'Refused', body: { error: 'Not here' } });
+
+      const error = await createClient()
+        .send()
+        .catch((thrown: unknown) => thrown);
+
+      expect(ServiceRefusal.is(error)).toBe(true);
+      expect(error).toMatchObject({
+        status,
+        message: 'Not here',
+        servicePath: '/service/@test/test/TestService/doThing',
+      });
+    }
+  );
+
+  it.each([400, 500])(
+    'a server built before the word: a body with no word under %s is a fault it wrote',
+    async (status) => {
+      stubFetch({ status, statusText: 'Failed', body: { error: 'It broke' } });
+
+      const error = await createClient()
+        .send()
+        .catch((thrown: unknown) => thrown);
+
+      expect(ServiceRefusal.is(error)).toBe(false);
+      expect(ServiceFault.is(error)).toBe(true);
+      expect(error).toMatchObject({ status, written: true, message: 'It broke' });
+    }
+  );
+
+  it('a caller built before the word reads the new body by its message alone', async () => {
+    stubFetch({ status: 404, statusText: 'Not Found', body: { error: 'Not here', kind: 'refusal' } });
+
+    // An older caller reads `error.message`; the word beside it changes nothing it reads.
+    await expect(createClient().send()).rejects.toThrow('Not here');
+  });
+
+  it('a connection cut under the body of an undeclared method is a lost answer, not a bare TypeError', async () => {
+    stubFetch({
+      status: 200,
+      statusText: 'OK',
+      json: async () => {
+        throw new TypeError('Load failed');
+      },
+    });
+
+    const error = await createClient()
+      .send()
+      .catch((thrown: unknown) => thrown);
+
+    expect(ServiceTransportError.is(error)).toBe(true);
+    expect(error).toMatchObject({ reachedServer: true, stalled: false });
   });
 
   it('returns the deserialized value on 200 responses', async () => {

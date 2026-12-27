@@ -3,7 +3,7 @@ import { Serializer } from '@proteinjs/serializer';
 import { Debouncer } from '@proteinjs/util';
 import { isVoidReturnType } from './isVoidReturnType';
 import { ServiceTransportError } from './ServiceTransportError';
-import { ServiceRefusal } from './ServiceRefusal';
+import { ServiceRefusal, ServiceRefusalStatus } from './ServiceRefusal';
 import { ServiceAnswerKind, ServiceFault } from './ServiceFault';
 import { Logger } from '@proteinjs/logger';
 
@@ -85,10 +85,7 @@ export type ServiceRequestInitProvider = (request: {
  * see {@link ServiceClient.refuseDebouncedDeclaration}).
  */
 export type ServiceMethodRetry =
-  | 'read'
-  | { idempotent: true; contactTimeoutMs?: number }
-  | { redeliver: true; contactTimeoutMs?: number }
-  | number;
+  'read' | { idempotent: true; contactTimeoutMs?: number } | { redeliver: true; contactTimeoutMs?: number } | number;
 
 /**
  * The first-contact bound for a declared method: when no response headers have arrived inside it,
@@ -240,6 +237,8 @@ const getGlobal = (): any => (typeof window !== 'undefined' ? window : globalThi
 
 export class ServiceClient {
   private static requestCounter = 1;
+  /** The statuses a server built before the body's word answered only for a refusal (see `typedVerdict`). */
+  private static readonly REFUSAL_ONLY_STATUSES: readonly number[] = [403, 404, 409, 501];
 
   /**
    * The client's own log line per redelivery (`Redelivering`, at WARN): the method, which delivery
@@ -539,7 +538,15 @@ export class ServiceClient {
       if (response.status != 200) {
         const verdict = await this.readVerdict(response, absoluteUrl);
         if (!verdict.fromServer && PROXY_STATUSES.includes(response.status)) {
-          throw ServiceTransportError.unserved(absoluteUrl, response.status, response.statusText);
+          // The same typed failure for every method; an undeclared method keeps the words it always read.
+          throw delivery.redeliverable
+            ? ServiceTransportError.unserved(absoluteUrl, response.status, response.statusText)
+            : new ServiceTransportError(verdict.message, {
+                servicePath: absoluteUrl,
+                reachedServer: false,
+                stalled: false,
+                status: response.status,
+              });
         }
         throw ServiceClient.typedVerdict(verdict, response.status, absoluteUrl);
       }
@@ -574,6 +581,15 @@ export class ServiceClient {
       body = serializedForm ? await response.text() : await response.json();
     } catch (error) {
       if (!redeliverable) {
+        // A connection cut under the body (the transport's TypeError) is a lost answer for every method; an
+        // undeclared method is not redelivered, and any other read failure stays what it was.
+        if (error instanceof TypeError) {
+          throw ServiceTransportError.answerLost(absoluteUrl, {
+            stalled: false,
+            cause: error,
+            requestId: ServiceClient.requestIdOf(response),
+          });
+        }
         throw error;
       }
       const requestId = ServiceClient.requestIdOf(response);
@@ -602,9 +618,10 @@ export class ServiceClient {
    * The server's verdict as its type: a refusal the router declared (`kind: 'refusal'`, under a
    * refusal's status) is a `ServiceRefusal` carrying the status and the call's name; everything
    * else is a `ServiceFault`, saying whether the server wrote its ERROR line. A body from the
-   * server's router that carries no word (a server built before it) is a fault it wrote: such a
-   * server logged every failure it answered. A body that is not the router's at all is a fault
-   * nobody wrote.
+   * server's router that carries no word comes from a server built before the word: under 403,
+   * 404, 409 or 501 (statuses such a server answered only for a refusal) it is a refusal; under
+   * any other status it is a fault it wrote, since such a server logged every failure it answered.
+   * A body that is not the router's at all is a fault nobody wrote.
    */
   private static typedVerdict(
     verdict: { fromServer: boolean; message: string; kind?: ServiceAnswerKind; written?: boolean },
@@ -613,6 +630,9 @@ export class ServiceClient {
   ): ServiceRefusal | ServiceFault {
     if (verdict.fromServer && verdict.kind === 'refusal' && ServiceRefusal.isRefusalStatus(status)) {
       return new ServiceRefusal(status, verdict.message, { servicePath });
+    }
+    if (verdict.fromServer && verdict.kind === undefined && ServiceClient.REFUSAL_ONLY_STATUSES.includes(status)) {
+      return new ServiceRefusal(status as ServiceRefusalStatus, verdict.message, { servicePath });
     }
     const written = verdict.fromServer ? verdict.written !== false : false;
     return new ServiceFault(verdict.message, { servicePath, status, written });
