@@ -3,6 +3,8 @@ import { Serializer } from '@proteinjs/serializer';
 import { Debouncer } from '@proteinjs/util';
 import { isVoidReturnType } from './isVoidReturnType';
 import { ServiceTransportError } from './ServiceTransportError';
+import { ServiceRefusal } from './ServiceRefusal';
+import { ServiceAnswerKind, ServiceFault } from './ServiceFault';
 import { Logger } from '@proteinjs/logger';
 
 /** See {@link ServiceClient.setDefaultHeadersProvider}. */
@@ -216,9 +218,9 @@ const KEEPALIVE_IN_FLIGHT_GLOBAL_KEY = '__proteinjs_service_keepaliveBytesInFlig
 /**
  * The statuses a proxy in front of the server answers with when no server answered — a load
  * balancer's "bad gateway", "unavailable", "gateway timeout". One of these WITHOUT the router's
- * body (`{ error: <message> }`) came from the proxy, not from a server process: for a redeliverable
- * method it is a transport failure ({@link ServiceTransportError.unserved}); an undeclared method
- * reads it as a verdict, as it always has.
+ * body (`{ error: <message> }`) came from the proxy, not from a server process: it is a transport
+ * failure ({@link ServiceTransportError.unserved}) for every method, redelivered only for a
+ * redeliverable one.
  */
 const PROXY_STATUSES: readonly number[] = [502, 503, 504];
 
@@ -536,10 +538,10 @@ export class ServiceClient {
     try {
       if (response.status != 200) {
         const verdict = await this.readVerdict(response, absoluteUrl);
-        if (delivery.redeliverable && !verdict.fromServer && PROXY_STATUSES.includes(response.status)) {
+        if (!verdict.fromServer && PROXY_STATUSES.includes(response.status)) {
           throw ServiceTransportError.unserved(absoluteUrl, response.status, response.statusText);
         }
-        throw new Error(verdict.message);
+        throw ServiceClient.typedVerdict(verdict, response.status, absoluteUrl);
       }
       return await this.readAnswer(response, absoluteUrl, delivery.redeliverable, () => stalled);
     } finally {
@@ -591,9 +593,46 @@ export class ServiceClient {
       return body === '' ? undefined : body;
     }
     if (body.error) {
-      throw new Error(body.error);
+      throw ServiceClient.typedVerdict(ServiceClient.verdictOf(body), response.status, absoluteUrl);
     }
     return body.serializedReturn;
+  }
+
+  /**
+   * The server's verdict as its type: a refusal the router declared (`kind: 'refusal'`, under a
+   * refusal's status) is a `ServiceRefusal` carrying the status and the call's name; everything
+   * else is a `ServiceFault`, saying whether the server wrote its ERROR line. A body from the
+   * server's router that carries no word (a server built before it) is a fault it wrote: such a
+   * server logged every failure it answered. A body that is not the router's at all is a fault
+   * nobody wrote.
+   */
+  private static typedVerdict(
+    verdict: { fromServer: boolean; message: string; kind?: ServiceAnswerKind; written?: boolean },
+    status: number,
+    servicePath: string
+  ): ServiceRefusal | ServiceFault {
+    if (verdict.fromServer && verdict.kind === 'refusal' && ServiceRefusal.isRefusalStatus(status)) {
+      return new ServiceRefusal(status, verdict.message, { servicePath });
+    }
+    const written = verdict.fromServer ? verdict.written !== false : false;
+    return new ServiceFault(verdict.message, { servicePath, status, written });
+  }
+
+  /** The router's body, read: its message, its word, and whether a fault was written. */
+  private static verdictOf(body: any): {
+    fromServer: true;
+    message: string;
+    kind?: ServiceAnswerKind;
+    written?: boolean;
+  } {
+    const kind: ServiceAnswerKind | undefined =
+      body?.kind === 'refusal' || body?.kind === 'fault' ? (body.kind as ServiceAnswerKind) : undefined;
+    return {
+      fromServer: true,
+      message: String(body.error),
+      ...(kind ? { kind } : {}),
+      ...(typeof body?.written === 'boolean' ? { written: body.written } : {}),
+    };
   }
 
   /** The server's request id off the response headers ({@link REQUEST_ID_HEADER}); none when the server set none. */
@@ -612,18 +651,18 @@ export class ServiceClient {
 
   /**
    * A non-200 response's verdict. The server puts the thrown error's message in the response body
-   * ({ error: message }) — the router's shape, `fromServer` true. A body that is not that shape
+   * ({ error: message, kind, written }) — the router's shape, `fromServer` true. A body that is not that shape
    * (older servers sent no message; a proxy's page is not JSON at all) is read as the status text,
    * `fromServer` false.
    */
   private async readVerdict(
     response: Response,
     absoluteUrl: string
-  ): Promise<{ fromServer: boolean; message: string }> {
+  ): Promise<{ fromServer: boolean; message: string; kind?: ServiceAnswerKind; written?: boolean }> {
     try {
       const body = await response.json();
       if (typeof body?.error === 'string' && body.error) {
-        return { fromServer: true, message: body.error };
+        return ServiceClient.verdictOf(body);
       }
     } catch (parseError) {
       // body was not JSON; fall through to statusText

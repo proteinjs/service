@@ -155,7 +155,7 @@ describe('a request carrying an idempotency key', () => {
     const first = await request(router, ['a'], 'k1');
     const replay = await request(router, ['a'], 'k1');
     expect(runs).toBe(1);
-    expect(first).toEqual({ status: 400, body: { error: 'the record is locked' } });
+    expect(first).toEqual({ status: 400, body: { error: 'the record is locked', kind: 'fault', written: true } });
     expect(replay).toEqual(first);
   });
 

@@ -78,7 +78,7 @@ describe('a refusal is answered with its own status', () => {
       const sent = await call(router);
 
       expect(sent.status).toBe(status);
-      expect(sent.body).toEqual({ error: `File f-1 is not available (${status})` });
+      expect(sent.body).toEqual({ error: `File f-1 is not available (${status})`, kind: 'refusal' });
     }
   );
 
@@ -92,7 +92,7 @@ describe('a refusal is answered with its own status', () => {
     const sent = await call(router);
 
     expect(sent.status).toBe(404);
-    expect(sent.body).toEqual({ error: 'File f-2 is not available to anyone but its owner' });
+    expect(sent.body).toEqual({ error: 'File f-2 is not available to anyone but its owner', kind: 'refusal' });
   });
 });
 
@@ -103,7 +103,7 @@ describe('a refusal is logged at WARN, never as a failure', () => {
 
     const sent = await call(router);
 
-    expect(sent.body).toEqual({ error: `File ${SECRET_ARG} is not available` });
+    expect(sent.body).toEqual({ error: `File ${SECRET_ARG} is not available`, kind: 'refusal' });
 
     expect(entries.filter((entry) => entry.logLevel === 'error')).toEqual([]);
     const warnings = entries.filter((entry) => entry.logLevel === 'warn');
@@ -145,7 +145,7 @@ describe('everything else stays a failure', () => {
     const sent = await call(router);
 
     expect(sent.status).toBe(400);
-    expect(sent.body).toEqual({ error: 'upstream exploded' });
+    expect(sent.body).toEqual({ error: 'upstream exploded', kind: 'fault', written: true });
     expect(entries.filter((entry) => entry.logLevel === 'error')).toHaveLength(1);
     expect(entries.filter((entry) => entry.logLevel === 'warn')).toEqual([]);
   });
@@ -156,7 +156,7 @@ describe('everything else stays a failure', () => {
     const sent = await call(router);
 
     expect(sent.status).toBe(400);
-    expect(sent.body).toEqual({ error: 'File f-4 is not available' });
+    expect(sent.body).toEqual({ error: 'File f-4 is not available', kind: 'fault', written: true });
     expect(entries.filter((entry) => entry.logLevel === 'error')).toHaveLength(1);
     expect(entries.filter((entry) => entry.logLevel === 'warn')).toEqual([]);
   });

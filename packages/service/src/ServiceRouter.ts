@@ -3,6 +3,7 @@ import { Service } from './Service';
 import { Interface, SourceRepository } from '@proteinjs/reflection';
 import { ServiceError, ServiceExecutor } from './ServiceExecutor';
 import { ServiceRefusal } from './ServiceRefusal';
+import { ServiceFailureBody } from './ServiceFault';
 import {
   DECLARED_READ_HEADER,
   IDEMPOTENCY_KEY_HEADER,
@@ -63,7 +64,7 @@ export class ServiceRouter implements Route {
     if (!serviceExecutor) {
       const error = `Unable to find service matching path: ${request.path}`;
       this.logger.error({ message: error });
-      response.status(404).send({ error });
+      response.status(404).send(ServiceRouter.fault(error, true));
       return;
     }
 
@@ -81,20 +82,27 @@ export class ServiceRouter implements Route {
       response.send({ serializedReturn });
     } catch (error: any) {
       if (ServiceRefusal.is(error)) {
-        // A deliberate refusal answers with its own status; the message crosses the wire.
-        response.status(error.status).send({ error: error.message });
+        // A deliberate refusal answers with its own status; the message and the word cross the wire.
+        const body: ServiceFailureBody = { error: error.message, kind: 'refusal' };
+        response.status(error.status).send(body);
         return;
       }
 
       if (isServiceError(error)) {
-        // ServiceExecutor wraps service-thrown errors in ServiceError; the message crosses the wire.
-        response.status(400).send({ error: error.message });
+        // ServiceExecutor wraps service-thrown errors in ServiceError; the message crosses the wire,
+        // with whether the executor wrote the fault's ERROR line.
+        response.status(400).send(ServiceRouter.fault(error.message, error.written === true));
         return;
       }
 
       this.logger.error({ error });
-      response.status(500).send({ error: 'Internal server error' });
+      response.status(500).send(ServiceRouter.fault('Internal server error', true));
     }
+  }
+
+  /** A fault's body: the message, the word, and whether the server wrote its ERROR line. */
+  private static fault(error: string, written: boolean): ServiceFailureBody {
+    return { error, kind: 'fault', written };
   }
 
   /** The call's idempotency key, when the client sent one (header names arrive lower-cased). */

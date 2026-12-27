@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 import { Interface, Method } from '@proteinjs/reflection';
-import { AuthenticatedUserRepo, getAuthenticatedUserRepo } from '@proteinjs/user-auth';
+import { AuthenticatedUserRepo, UserAuth, getAuthenticatedUserRepo } from '@proteinjs/user-auth';
 import { Service } from './Service';
 import { Logger } from '@proteinjs/logger';
 import { Serializer } from '@proteinjs/serializer';
@@ -42,11 +42,17 @@ export const MULTI_PROCESS_ENV = 'SERVICE_MULTI_PROCESS';
 /**
  * An error whose message is safe to send to the client verbatim. ServiceRouter puts it in the
  * response body; any other error type is masked as 'Internal server error'.
+ *
+ * `written` is true when the executor wrote the fault's one ERROR line before it threw this; the
+ * router hands it on in the body, so the client's `ServiceFault` says whether the server filed it.
  */
 export class ServiceError extends Error {
-  constructor(message: string) {
+  readonly written: boolean;
+
+  constructor(message: string, options: { written?: boolean } = {}) {
     super(message);
     this.name = 'ServiceError';
+    this.written = options.written === true;
   }
 }
 
@@ -219,7 +225,7 @@ export class ServiceExecutor {
       });
     }
     if (!ServiceAuth.canRunService(this.service, this.method, deserializedArgs)) {
-      throw new ServiceError(`User not authorized to run service: ${this._interface.name}.${this.method.name}`);
+      this.refuseAccess(requestId, startTime);
     }
 
     let _return: any;
@@ -259,8 +265,8 @@ export class ServiceExecutor {
         obj: { functionName: this.serviceMethodName, requestId, durationMs: Date.now() - startTime },
       });
       // Services throw plain-words errors deliberately; the message is the user-facing contract.
-      // The stack stays server-side (logged above).
-      throw new ServiceError(error instanceof Error ? error.message : String(error));
+      // The stack stays server-side (logged above), and the fault is marked as written.
+      throw new ServiceError(error instanceof Error ? error.message : String(error), { written: true });
     }
 
     if (isVoidReturnType(this.method)) {
@@ -291,6 +297,26 @@ export class ServiceExecutor {
       obj: { functionName: this.serviceMethodName, requestId, return: _return },
     });
     return serializedReturn;
+  }
+
+  /**
+   * The access check's answer, split by fact. A caller with no session is refused by type (403,
+   * one WARN line): a session that ran out is not a failure. A signed-in caller refused a service
+   * reaches that only through a fault in the calling application (it offered a call the caller may
+   * not make), so it is a fault: one ERROR line here, and the fault is marked as written.
+   */
+  private refuseAccess(requestId: string, startTime: number): never {
+    const call = `${this._interface.name}.${this.method.name}`;
+    if (!UserAuth.isLoggedIn()) {
+      const refusal = new ServiceRefusal(403, `Sign in to run service: ${call}`);
+      this.logRefusal(refusal, requestId, startTime);
+      throw refusal;
+    }
+    this.logger.error({
+      message: `Failed: not authorized`,
+      obj: { functionName: this.serviceMethodName, requestId, durationMs: Date.now() - startTime },
+    });
+    throw new ServiceError(`User not authorized to run service: ${call}`, { written: true });
   }
 
   /** The caller's email, read through the registered user repo; empty when no repo is registered. */

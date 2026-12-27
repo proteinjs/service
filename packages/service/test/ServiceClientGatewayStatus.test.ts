@@ -2,14 +2,16 @@ import { Method } from '@proteinjs/reflection';
 import { Serializer } from '@proteinjs/serializer';
 import { IDEMPOTENCY_KEY_HEADER, REDELIVERY_CAP_MS, ServiceClient, ServiceMethodRetry } from '../src/ServiceClient';
 import { ServiceTransportError } from '../src/ServiceTransportError';
+import { ServiceRefusal } from '../src/ServiceRefusal';
+import { ServiceFault } from '../src/ServiceFault';
 
 /**
  * A 502, 503 or 504 whose body is not the router's JSON shape (`{ error: <message> }`) came from
  * a proxy in front of the server — a load balancer answering for a backend that did not answer —
  * so no server process handled the request. For a redeliverable method that is a transport
  * failure (reachedServer false, the proxy's status carried), redelivered under the series; an
- * undeclared method keeps the verdict rule and reads the status as the server's answer. The same
- * status with the router's body IS the server's verdict, for every method.
+ * undeclared method gets the same typed failure, sent once. The same status with the router's body
+ * IS the server's verdict, for every method: a refusal by its type, everything else a fault.
  */
 
 type ClientInternals = { random: () => number };
@@ -116,6 +118,8 @@ describe('a proxy answering for the server (502 / 503 / 504, no router body)', (
     expect(outcome.state).toBe('rejected');
     expect(outcome.error.message).toBe('the upstream the method called is down');
     expect(ServiceTransportError.is(outcome.error)).toBe(false);
+    expect(ServiceFault.is(outcome.error)).toBe(true);
+    expect(outcome.error).toMatchObject({ written: true, status: 502, servicePath: SERVICE_PATH });
     expect(sentRequests()).toHaveLength(1);
   });
 
@@ -128,18 +132,19 @@ describe('a proxy answering for the server (502 / 503 / 504, no router body)', (
       `Failed to process service request: ${SERVICE_PATH}, error: Internal Server Error`
     );
     expect(ServiceTransportError.is(outcome.error)).toBe(false);
+    // Not the router's body: a fault no server wrote a line for.
+    expect(ServiceFault.is(outcome.error)).toBe(true);
+    expect(outcome.error).toMatchObject({ written: false, status: 500, servicePath: SERVICE_PATH });
     expect(sentRequests()).toHaveLength(1);
   });
 
-  it('an undeclared method keeps the verdict rule: a 503 with an HTML body is the caller’s, once', async () => {
+  it('an undeclared method: a 503 with an HTML body is the same typed failure, sent once', async () => {
     global.fetch = jest.fn(proxyAnswer(503, 'Service Unavailable')) as any;
     const outcome = track(createClient().send('a'));
     await jest.advanceTimersByTimeAsync(REDELIVERY_CAP_MS);
     expect(outcome.state).toBe('rejected');
-    expect(outcome.error.message).toBe(
-      `Failed to process service request: ${SERVICE_PATH}, error: Service Unavailable`
-    );
-    expect(ServiceTransportError.is(outcome.error)).toBe(false);
+    expect(ServiceTransportError.is(outcome.error)).toBe(true);
+    expect(outcome.error).toMatchObject({ reachedServer: false, status: 503, servicePath: SERVICE_PATH });
     expect(sentRequests()).toHaveLength(1);
   });
 
@@ -171,5 +176,57 @@ describe('a proxy answering for the server (502 / 503 / 504, no router body)', (
     const keys = sentRequests().map((request) => request.init.headers[IDEMPOTENCY_KEY_HEADER]);
     expect(keys[1]).toBe(keys[0]);
     expect(outcome).toMatchObject({ state: 'resolved', value: 'ok' });
+  });
+});
+
+describe('the server’s verdict arrives as its type', () => {
+  it.each([400, 403, 404, 409])(
+    'a %s refusal arrives as a ServiceRefusal carrying its status and the call',
+    async (status) => {
+      global.fetch = jest.fn(async () => ({
+        status,
+        statusText: 'Refused',
+        json: async () => ({ error: 'Space not found', kind: 'refusal' }),
+      })) as any;
+
+      const error = await createClient()
+        .send('a')
+        .catch((thrown: unknown) => thrown);
+
+      expect(ServiceRefusal.is(error)).toBe(true);
+      expect(ServiceFault.is(error)).toBe(false);
+      expect(error).toMatchObject({ status, servicePath: SERVICE_PATH, message: 'Space not found' });
+    }
+  );
+
+  it('a thrown error arrives as a ServiceFault saying the server wrote its line', async () => {
+    global.fetch = jest.fn(async () => ({
+      status: 400,
+      statusText: 'Bad Request',
+      json: async () => ({ error: 'the table refused the write', kind: 'fault', written: true }),
+    })) as any;
+
+    const error = await createClient()
+      .send('a')
+      .catch((thrown: unknown) => thrown);
+
+    expect(ServiceRefusal.is(error)).toBe(false);
+    expect(ServiceFault.is(error)).toBe(true);
+    expect(error).toMatchObject({ status: 400, written: true, servicePath: SERVICE_PATH });
+  });
+
+  it('a refusal’s word under a status no refusal answers with is a fault', async () => {
+    global.fetch = jest.fn(async () => ({
+      status: 500,
+      statusText: 'Internal Server Error',
+      json: async () => ({ error: 'odd', kind: 'refusal' }),
+    })) as any;
+
+    const error = await createClient()
+      .send('a')
+      .catch((thrown: unknown) => thrown);
+
+    expect(ServiceRefusal.is(error)).toBe(false);
+    expect(ServiceFault.is(error)).toBe(true);
   });
 });
