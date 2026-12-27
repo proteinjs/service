@@ -145,6 +145,10 @@ describe('a proxy answering for the server (502 / 503 / 504, no router body)', (
     expect(outcome.state).toBe('rejected');
     expect(ServiceTransportError.is(outcome.error)).toBe(true);
     expect(outcome.error).toMatchObject({ reachedServer: false, status: 503, servicePath: SERVICE_PATH });
+    // The words it always read.
+    expect(outcome.error.message).toBe(
+      `Failed to process service request: ${SERVICE_PATH}, error: Service Unavailable`
+    );
     expect(sentRequests()).toHaveLength(1);
   });
 

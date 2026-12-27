@@ -303,12 +303,13 @@ export class ServiceExecutor {
    * The access check's answer, split by fact. A caller with no session is refused by type (403,
    * one WARN line): a session that ran out is not a failure. A signed-in caller refused a service
    * reaches that only through a fault in the calling application (it offered a call the caller may
-   * not make), so it is a fault: one ERROR line here, and the fault is marked as written.
+   * not make), so it is a fault: one ERROR line here, and the fault is marked as written. Both answer
+   * in the words a caller always read.
    */
   private refuseAccess(requestId: string, startTime: number): never {
     const call = `${this._interface.name}.${this.method.name}`;
     if (!UserAuth.isLoggedIn()) {
-      const refusal = new ServiceRefusal(403, `Sign in to run service: ${call}`);
+      const refusal = new ServiceRefusal(403, `User not authorized to run service: ${call}`);
       this.logRefusal(refusal, requestId, startTime);
       throw refusal;
     }

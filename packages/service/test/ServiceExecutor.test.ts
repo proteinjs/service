@@ -139,7 +139,7 @@ describe('service error transport', () => {
       );
 
       expect(sent.status).toBe(403);
-      expect(sent.body).toEqual({ error: 'Sign in to run service: TestService.doThing', kind: 'refusal' });
+      expect(sent.body).toEqual({ error: 'User not authorized to run service: TestService.doThing', kind: 'refusal' });
       expect(entries.filter((entry) => entry.logLevel === 'error')).toEqual([]);
       const warnings = entries.filter((entry) => entry.logLevel === 'warn');
       expect(warnings).toHaveLength(1);
