@@ -237,8 +237,13 @@ const getGlobal = (): any => (typeof window !== 'undefined' ? window : globalThi
 
 export class ServiceClient {
   private static requestCounter = 1;
-  /** The statuses a server built before the body's word answered only for a refusal (see `typedVerdict`). */
+  /**
+   * The statuses a server built before the body's word answered for a refusal (see `typedVerdict`), but for its
+   * router's own answer to a path it has no service for.
+   */
   private static readonly REFUSAL_ONLY_STATUSES: readonly number[] = [403, 404, 409, 501];
+  /** How an older router's own answer to a path with no service begins: a fault it wrote, never a refusal. */
+  private static readonly UNKNOWN_PATH_WORDS = 'Unable to find service matching path';
 
   /**
    * The client's own log line per redelivery (`Redelivering`, at WARN): the method, which delivery
@@ -582,9 +587,12 @@ export class ServiceClient {
     } catch (error) {
       if (!redeliverable) {
         // A connection cut under the body (the transport's TypeError) is a lost answer for every method; an
-        // undeclared method is not redelivered, and any other read failure stays what it was.
+        // undeclared method is not redelivered, keeps the words it always read, and any other read failure stays
+        // what it was.
         if (error instanceof TypeError) {
-          throw ServiceTransportError.answerLost(absoluteUrl, {
+          throw new ServiceTransportError(error.message, {
+            servicePath: absoluteUrl,
+            reachedServer: true,
             stalled: false,
             cause: error,
             requestId: ServiceClient.requestIdOf(response),
@@ -619,9 +627,10 @@ export class ServiceClient {
    * refusal's status) is a `ServiceRefusal` carrying the status and the call's name; everything
    * else is a `ServiceFault`, saying whether the server wrote its ERROR line. A body from the
    * server's router that carries no word comes from a server built before the word: under 403,
-   * 404, 409 or 501 (statuses such a server answered only for a refusal) it is a refusal; under
-   * any other status it is a fault it wrote, since such a server logged every failure it answered.
-   * A body that is not the router's at all is a fault nobody wrote.
+   * 404, 409 or 501 (statuses such a server answered for a refusal) it is a refusal, but for its
+   * router's own answer to a path it has no service for, a fault it wrote (a method newer than
+   * that server); under any other status it is a fault it wrote, since such a server logged every
+   * failure it answered. A body that is not the router's at all is a fault nobody wrote.
    */
   private static typedVerdict(
     verdict: { fromServer: boolean; message: string; kind?: ServiceAnswerKind; written?: boolean },
@@ -631,7 +640,12 @@ export class ServiceClient {
     if (verdict.fromServer && verdict.kind === 'refusal' && ServiceRefusal.isRefusalStatus(status)) {
       return new ServiceRefusal(status, verdict.message, { servicePath });
     }
-    if (verdict.fromServer && verdict.kind === undefined && ServiceClient.REFUSAL_ONLY_STATUSES.includes(status)) {
+    if (
+      verdict.fromServer &&
+      verdict.kind === undefined &&
+      ServiceClient.REFUSAL_ONLY_STATUSES.includes(status) &&
+      !verdict.message.startsWith(ServiceClient.UNKNOWN_PATH_WORDS)
+    ) {
       return new ServiceRefusal(status as ServiceRefusalStatus, verdict.message, { servicePath });
     }
     const written = verdict.fromServer ? verdict.written !== false : false;
