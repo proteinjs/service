@@ -51,7 +51,7 @@ describe('ServiceClient error parsing', () => {
 
   it('falls back to statusText when the body is not JSON', async () => {
     stubFetch({
-      status: 502,
+      status: 500,
       statusText: 'Bad Gateway',
       json: async () => {
         throw new SyntaxError('Unexpected token < in JSON');

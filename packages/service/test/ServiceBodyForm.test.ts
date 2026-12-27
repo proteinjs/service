@@ -110,9 +110,12 @@ describe('the router: the form the client asked for', () => {
     } as unknown as Service);
     expect(await request(router, { accept: SERIALIZED_RETURN_MEDIA_TYPE })).toEqual({
       status: 400,
-      body: { error: 'no such document' },
+      body: { error: 'no such document', kind: 'fault', written: true },
     });
-    expect(await request(router, { accept: '*/*' })).toEqual({ status: 400, body: { error: 'no such document' } });
+    expect(await request(router, { accept: '*/*' })).toEqual({
+      status: 400,
+      body: { error: 'no such document', kind: 'fault', written: true },
+    });
   });
 });
 
