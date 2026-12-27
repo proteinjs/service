@@ -98,6 +98,18 @@ describe('ServiceClient error parsing', () => {
     }
   );
 
+  it('a server built before the word answering a path it has no service for: a fault it wrote, never a refusal', async () => {
+    const words = 'Unable to find service matching path: /service/test/newMethod';
+    stubFetch({ status: 404, statusText: 'Not Found', body: { error: words } });
+
+    const error = await createClient()
+      .send()
+      .catch((thrown: unknown) => thrown);
+
+    expect(ServiceRefusal.is(error)).toBe(false);
+    expect(error).toMatchObject({ status: 404, written: true, message: words });
+  });
+
   it('a caller built before the word reads the new body by its message alone', async () => {
     stubFetch({ status: 404, statusText: 'Not Found', body: { error: 'Not here', kind: 'refusal' } });
 
