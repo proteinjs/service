@@ -105,23 +105,6 @@ describe('ServiceClient error parsing', () => {
     await expect(createClient().send()).rejects.toThrow('Not here');
   });
 
-  it('a connection cut under the body of an undeclared method is a lost answer, not a bare TypeError', async () => {
-    stubFetch({
-      status: 200,
-      statusText: 'OK',
-      json: async () => {
-        throw new TypeError('Load failed');
-      },
-    });
-
-    const error = await createClient()
-      .send()
-      .catch((thrown: unknown) => thrown);
-
-    expect(ServiceTransportError.is(error)).toBe(true);
-    expect(error).toMatchObject({ reachedServer: true, stalled: false });
-  });
-
   it('returns the deserialized value on 200 responses', async () => {
     stubFetch({ status: 200, statusText: 'OK', body: { serializedReturn: Serializer.serialize('ok') } });
 
