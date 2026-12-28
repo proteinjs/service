@@ -415,8 +415,8 @@ export class ServiceClient {
   }
 
   /**
-   * The per-method count: the delivery is retried `retries` times after ANY failure — a server's
-   * verdict included — one second apart.
+   * The per-method count: the delivery is retried `retries` times after any failure but a refusal
+   * the server made (which asking again cannot change), one second apart.
    */
   private async deliverWithRetries(args: any[], retries: number): Promise<any> {
     const maxAttempts = 1 + retries;
@@ -424,7 +424,7 @@ export class ServiceClient {
       try {
         return await this.deliver(args, { redeliverable: false });
       } catch (error) {
-        if (attempt === maxAttempts - 1) {
+        if (ServiceRefusal.is(error) || attempt === maxAttempts - 1) {
           throw error;
         }
         await ServiceClient.pause(1000);

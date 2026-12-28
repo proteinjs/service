@@ -12,6 +12,7 @@ import {
   ServiceMethodRetry,
 } from '../src/ServiceClient';
 import { ServiceTransportError } from '../src/ServiceTransportError';
+import { ServiceRefusal } from '../src/ServiceRefusal';
 import { Service } from '../src/Service';
 import { ServiceExecutor } from '../src/ServiceExecutor';
 import { ServiceRouter } from '../src/ServiceRouter';
@@ -428,6 +429,27 @@ describe('a method declared safe to send twice — sent again with no key, never
     expect(sentRequests()).toHaveLength(2);
     expect(sentRequests()[1].init.signal.aborted).toBe(false);
     expect(outcome.state).toBe('pending');
+  });
+});
+
+describe('a method declared with a number of retries', () => {
+  it('a refusal the server made is sent once: the refusal is the caller’s at once, never retried', async () => {
+    jest.useFakeTimers();
+    try {
+      global.fetch = jest.fn(async () => ({
+        status: 404,
+        statusText: 'Not Found',
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ error: 'Not here', kind: 'refusal' }),
+      })) as any;
+      const outcome = track(createClient(2).send('a'));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(outcome.state).toBe('rejected');
+      expect(ServiceRefusal.is(outcome.error)).toBe(true);
+      expect(sentRequests()).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
