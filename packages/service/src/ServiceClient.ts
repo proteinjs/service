@@ -74,9 +74,9 @@ export type ServiceRequestInitProvider = (request: {
  *   or that is asked because something changed (a joined delivery would be handed a run that began
  *   before the change), or that writes once in a way a second delivery cannot repeat. A declaration
  *   that also says `idempotent: true` is delivered keyed.
- * - a number: the earlier grammar — the delivery is retried that many times after ANY failure, a
- *   server's verdict included, one second apart. Kept only for the methods already declared with
- *   it; a method whose redelivery is safe declares `'read'`, `{ idempotent: true }` or
+ * - a number: the earlier grammar — the delivery is retried that many times after any failure but a
+ *   refusal the server made, a server's fault included, one second apart. Kept only for the methods
+ *   already declared with it; a method whose redelivery is safe declares `'read'`, `{ idempotent: true }` or
  *   `{ redeliver: true }` instead, and the numeric arm is removed once no declaration uses it.
  *
  * Undeclared (the default): one delivery, no bound of any kind, no redelivery. A method that may

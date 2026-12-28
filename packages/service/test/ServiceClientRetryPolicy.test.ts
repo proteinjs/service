@@ -433,19 +433,26 @@ describe('a method declared safe to send twice — sent again with no key, never
 });
 
 describe('a method declared with a number of retries', () => {
-  it('a refusal the server made is sent once: the refusal is the caller’s at once, never retried', async () => {
+  it('a fault is sent again, a refusal is not: a fault three times one second apart, a refusal once', async () => {
     jest.useFakeTimers();
     try {
+      global.fetch = jest.fn(async () => verdictResponse()) as any;
+      const faulted = track(createClient(2).send('a'));
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(faulted.state).toBe('rejected');
+      expect(faulted.error.message).toBe('the server declined');
+      expect(sentRequests()).toHaveLength(3);
+
       global.fetch = jest.fn(async () => ({
         status: 404,
         statusText: 'Not Found',
         headers: new Headers({ 'content-type': 'application/json' }),
         json: async () => ({ error: 'Not here', kind: 'refusal' }),
       })) as any;
-      const outcome = track(createClient(2).send('a'));
+      const refused = track(createClient(2).send('a'));
       await jest.advanceTimersByTimeAsync(5_000);
-      expect(outcome.state).toBe('rejected');
-      expect(ServiceRefusal.is(outcome.error)).toBe(true);
+      expect(refused.state).toBe('rejected');
+      expect(ServiceRefusal.is(refused.error)).toBe(true);
       expect(sentRequests()).toHaveLength(1);
     } finally {
       jest.useRealTimers();
