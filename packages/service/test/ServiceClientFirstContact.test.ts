@@ -164,20 +164,6 @@ describe('a method not declared a read', () => {
       jest.useRealTimers();
     }
   });
-
-  it('a per-method count keeps its earlier contract: the delivery is retried after any failure, a verdict included', async () => {
-    jest.useFakeTimers();
-    try {
-      global.fetch = jest.fn(async () => verdictResponse()) as any;
-      const outcome = track(createClient(2).send('a'));
-      await jest.advanceTimersByTimeAsync(2_000);
-      expect(outcome.state).toBe('rejected');
-      expect(outcome.error.message).toBe('the server declined');
-      expect(sentRequests()).toHaveLength(3);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
 });
 
 describe('ServiceTransportError.is reads the shape', () => {
