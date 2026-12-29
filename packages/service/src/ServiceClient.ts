@@ -85,7 +85,10 @@ export type ServiceRequestInitProvider = (request: {
  * see {@link ServiceClient.refuseDebouncedDeclaration}).
  */
 export type ServiceMethodRetry =
-  'read' | { idempotent: true; contactTimeoutMs?: number } | { redeliver: true; contactTimeoutMs?: number } | number;
+  | 'read'
+  | { idempotent: true; contactTimeoutMs?: number }
+  | { redeliver: true; contactTimeoutMs?: number }
+  | number;
 
 /**
  * The first-contact bound for a declared method: when no response headers have arrived inside it,
