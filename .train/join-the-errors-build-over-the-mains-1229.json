@@ -1,0 +1,31 @@
+{
+  "branch": "join/the-errors-build-over-the-mains-1229",
+  "packages": [
+    "service"
+  ],
+  "suites": [
+    "packages/service/test/ServiceAuth.test.ts",
+    "packages/service/test/ServiceBodyForm.test.ts",
+    "packages/service/test/ServiceClient.test.ts",
+    "packages/service/test/ServiceClientFirstContact.test.ts",
+    "packages/service/test/ServiceClientGatewayStatus.test.ts",
+    "packages/service/test/ServiceClientRedeliveryLog.test.ts",
+    "packages/service/test/ServiceClientResponseBody.test.ts",
+    "packages/service/test/ServiceClientRetryPolicy.test.ts",
+    "packages/service/test/ServiceExecutor.test.ts",
+    "packages/service/test/ServiceExecutorIdempotency.test.ts",
+    "packages/service/test/ServiceExecutorLogging.test.ts",
+    "packages/service/test/ServiceExecutorMultiProcess.test.ts",
+    "packages/service/test/ServiceExecutorReadCoalescing.test.ts",
+    "packages/service/test/ServiceFactoryDebounce.test.ts",
+    "packages/service/test/ServiceRefusal.test.ts",
+    "packages/service/test/ServiceSerializeOnce.test.ts"
+  ],
+  "removes": [],
+  "section": {
+    "heading": "## Requests — A refusal and a failure arrive as their own kinds",
+    "text": "- **A refusal and a failure arrive as their own kinds.** A caller can tell an answer refused on purpose from a failure, and whether the server already recorded the failure.",
+    "smoke": []
+  },
+  "notes": "THE JOIN OF THIS CHANGE OVER THE LIBRARY MAIN (50fee6a2): the six change commits of feat/a-page-on-a-deleted-space-leaves-at-once (137f27ad, which holds every earlier branch of the change) picked onto main with no merge commit, and this one train file for the join's name; the earlier branches' manifests are left out. The router body of every non-200 answer carries one word: refusal for a ServiceRefusal under its own status, fault for everything else with written, true when the server wrote the fault one ERROR line (the executor Failed line, the router line for a 500 or an unknown path). The client throws a ServiceRefusal carrying its status and the call name (servicePath) for a refusal, and the new ServiceFault (servicePath, status, written) for every other answer; a body that is not the router shape under a status that is not a proxy is a fault nobody wrote; a body from a server built before the word is a fault it wrote, but for its router's own answer to a path it has no service for; a cut answer keeps the transport's words. A proxy page (502, 503 or 504 with no router body) is the typed ServiceTransportError.unserved for every method now, redelivered only for a redeliverable one. A method declared with a number of retries sends a refused call once. The access check is split by fact: a caller with no session is refused by type (403, one WARN line); a signed-in caller refused a service is a fault, one ERROR line, marked written. Messages are unchanged. A MINOR VERSION: one new exported class and two types, an optional argument on two constructors, one new static on the refusal, nothing removed. NEEDS FIRST: nothing but the library main. Consumers take it by their lock on the next version."
+}
